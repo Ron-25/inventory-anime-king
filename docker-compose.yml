@@ -1,0 +1,17 @@
+services:
+  app:
+    build: .
+    init: true
+    restart: unless-stopped
+    environment:
+      MONEDA: ${MONEDA:-USD}
+      DECIMALES: ${DECIMALES:-2}
+    # Solo accesible desde el propio VPS; a internet sale por el proxy con HTTPS.
+    ports: ["127.0.0.1:${PUERTO:-3000}:3000"]
+    volumes: ["datos:/app/datos"]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+volumes:
+  datos:

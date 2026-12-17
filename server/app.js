@@ -1,0 +1,300 @@
+import express from 'express';
+import sharp from 'sharp';
+import { randomBytes } from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { cifrarClave, crearAuth } from './auth.js';
+
+const PUBLICO = path.join(path.dirname(fileURLToPath(import.meta.url)), '../public');
+const MAX_DINERO = 1e10; // centavos
+const MAX_CANTIDAD = 100_000;
+
+class ErrorUsuario extends Error {
+  constructor(mensaje, estado = 400) { super(mensaje); this.estado = estado; }
+}
+
+function entero(v, min, max, mensaje) {
+  if (!Number.isInteger(v) || v < min || v > max) throw new ErrorUsuario(mensaje);
+  return v;
+}
+const dinero = (v, campo) => entero(v, 0, MAX_DINERO, `Revisa ${campo}.`);
+function uuid(v) {
+  if (typeof v !== 'string' || !/^[0-9a-f]{32}$/.test(v)) throw new ErrorUsuario('Solicitud inválida.');
+  return v;
+}
+function nombre(v) {
+  const n = typeof v === 'string' ? v.trim() : '';
+  if (!n || n.length > 120) throw new ErrorUsuario('Ponle un nombre al producto (máximo 120 letras).');
+  return n;
+}
+
+export function crearApp({ db, dirDatos, seguro = true, proxy = false, moneda = 'USD', decimales = 2 }) {
+  const app = express();
+  const auth = crearAuth(db, { seguro });
+  const dirFotos = path.resolve(dirDatos, 'fotos');
+  app.disable('x-powered-by');
+  app.set('trust proxy', proxy ? 1 : false);
+
+  app.use((req, res, next) => {
+    res.set({
+      'Content-Security-Policy':
+        "default-src 'self'; img-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+      'Cross-Origin-Opener-Policy': 'same-origin',
+      'Cross-Origin-Resource-Policy': 'same-origin',
+      'X-Robots-Tag': 'noindex, nofollow',
+    });
+    if (seguro) res.set('Strict-Transport-Security', 'max-age=31536000');
+    next();
+  });
+
+  app.get('/salud', (req, res) => { db.prepare('SELECT 1').get(); res.json({ ok: true }); });
+
+  app.use('/fotos', auth.exigir, express.static(dirFotos, { index: false, immutable: true, maxAge: '1y',
+    setHeaders: (res) => res.set('Cache-Control', 'private, max-age=31536000, immutable') }));
+  app.use('/fuentes', express.static(path.join(PUBLICO, 'fuentes'), { immutable: true, maxAge: '1y' }));
+  app.use(express.static(PUBLICO, { setHeaders: (res) => res.set('Cache-Control', 'no-cache') }));
+
+  const api = express.Router();
+  app.use('/api', api);
+  api.use((req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    // Otro sitio no puede mandar este encabezado sin permiso CORS: frena ataques CSRF.
+    if (req.method !== 'GET' && req.get('X-Anime-King') !== '1') throw new ErrorUsuario('Solicitud no permitida.', 403);
+    next();
+  });
+  api.get('/config', (req, res) => res.json({ moneda, decimales }));
+  api.post('/entrar', express.json({ limit: '2kb' }), auth.entrar);
+  api.post('/salir', auth.salir);
+
+  api.use(auth.exigir);
+  api.use(express.json({ limit: '20kb' }));
+  api.get('/yo', (req, res) => res.json({ nombre: req.usuario.nombre, rol: req.usuario.rol }));
+
+  // ---------- equipo (solo el dueño; las cuentas de dueño se manejan por consola) ----------
+  const claveNueva = (v) => {
+    if (typeof v !== 'string' || v.length < 10 || v.length > 200) throw new ErrorUsuario('La contraseña debe tener 10 caracteres o más.');
+    return cifrarClave(v);
+  };
+  const empleado = (id) => {
+    const e = db.prepare("SELECT id, nombre FROM usuarios WHERE id = ? AND rol = 'empleado' AND activo = 1").get(Number(id) || 0);
+    if (!e) throw new ErrorUsuario('Ese empleado ya no existe.', 404);
+    return e;
+  };
+  const cerrarSesiones = db.prepare('DELETE FROM sesiones WHERE usuario_id = ?');
+  api.use('/equipo', auth.soloDueno);
+  api.get('/equipo', (req, res) => {
+    res.json(db.prepare("SELECT id, nombre FROM usuarios WHERE rol = 'empleado' AND activo = 1 ORDER BY nombre COLLATE NOCASE").all());
+  });
+  api.post('/equipo', async (req, res) => {
+    const n = typeof req.body?.nombre === 'string' ? req.body.nombre.trim() : '';
+    if (!n || n.length > 50) throw new ErrorUsuario('Escribe el nombre del empleado.');
+    const clave = await claveNueva(req.body.clave);
+    // Si ya trabajó aquí antes, se reactiva su cuenta.
+    const r = db.prepare(`INSERT INTO usuarios (nombre, clave, rol) VALUES (?, ?, 'empleado')
+      ON CONFLICT(nombre) DO UPDATE SET clave = excluded.clave, activo = 1 WHERE activo = 0 AND rol = 'empleado'`).run(n, clave);
+    if (!r.changes) throw new ErrorUsuario('Ya hay alguien con ese nombre.', 409);
+    res.status(201).json({ ok: true });
+  });
+  api.put('/equipo/:id/clave', async (req, res) => {
+    const clave = await claveNueva(req.body?.clave);
+    const e = empleado(req.params.id);
+    db.prepare('UPDATE usuarios SET clave = ? WHERE id = ?').run(clave, e.id);
+    cerrarSesiones.run(e.id);
+    res.json({ ok: true });
+  });
+  api.delete('/equipo/:id', (req, res) => {
+    const e = empleado(req.params.id);
+    db.prepare('UPDATE usuarios SET activo = 0 WHERE id = ?').run(e.id);
+    cerrarSesiones.run(e.id);
+    res.json({ ok: true });
+  });
+
+  // ---------- productos ----------
+  const CAMPOS = 'id, nombre, foto, costo, precio, stock';
+  const leer = db.prepare(`SELECT ${CAMPOS} FROM productos WHERE id = ? AND archivado_en IS NULL`);
+  const producto = (id) => {
+    const p = leer.get(Number(id) || 0);
+    if (!p) throw new ErrorUsuario('Ese producto ya no existe.', 404);
+    return p;
+  };
+
+  const insertarMov = db.prepare(`
+    INSERT INTO movimientos (uuid, producto_id, usuario_id, tipo, cantidad, precio, costo, costo_antes, costo_despues, creado_en)
+    VALUES (@uuid, @producto_id, @usuario_id, @tipo, @cantidad, @precio, @costo, @costo_antes, @costo_despues, @creado_en)`);
+
+  function mover({ uuid, p, usuario_id, tipo, cantidad, monto }) {
+    let { stock, costo } = p;
+    const antes = costo;
+    if (tipo === 'entrada') {
+      // Costo promedio: mezcla lo que ya había con lo que llega.
+      costo = Math.round((stock * costo + cantidad * monto) / (stock + cantidad));
+      stock += cantidad;
+      entero(stock, 0, MAX_CANTIDAD, 'Es demasiada cantidad.');
+    } else {
+      if (cantidad > stock) {
+        throw new ErrorUsuario(stock === 0 ? 'Ya no queda ninguno.' : `Solo quedan ${stock}.`, 409);
+      }
+      stock -= cantidad;
+    }
+    db.prepare('UPDATE productos SET stock = ?, costo = ? WHERE id = ?').run(stock, costo, p.id);
+    return insertarMov.run({
+      uuid, producto_id: p.id, usuario_id, tipo, cantidad,
+      precio: tipo === 'venta' ? monto : 0,
+      costo: tipo === 'entrada' ? monto : antes,
+      costo_antes: antes, costo_despues: costo, creado_en: Date.now(),
+    }).lastInsertRowid;
+  }
+
+  api.get('/productos', (req, res) => {
+    res.json(db.prepare(`SELECT ${CAMPOS} FROM productos WHERE archivado_en IS NULL ORDER BY nombre COLLATE NOCASE`).all());
+  });
+
+  api.post('/productos', (req, res) => {
+    const b = req.body ?? {};
+    const d = {
+      uuid: uuid(b.uuid), nombre: nombre(b.nombre),
+      costo: dinero(b.costo, 'lo que te costó'), precio: dinero(b.precio, 'el precio de venta'), creado_en: Date.now(),
+    };
+    const cantidad = entero(b.cantidad, 0, MAX_CANTIDAD, 'Revisa la cantidad.');
+    const p = db.transaction(() => {
+      const previo = db.prepare('SELECT id FROM productos WHERE uuid = ?').get(d.uuid);
+      if (previo) return producto(previo.id);
+      const id = db.prepare(`INSERT INTO productos (uuid, nombre, costo, precio, creado_en)
+        VALUES (@uuid, @nombre, @costo, @precio, @creado_en)`).run(d).lastInsertRowid;
+      if (cantidad) mover({ uuid: randomBytes(16).toString('hex'), p: producto(id), usuario_id: req.usuario.id, tipo: 'entrada', cantidad, monto: d.costo });
+      return producto(id);
+    })();
+    res.status(201).json(p);
+  });
+
+  api.put('/productos/:id', (req, res) => {
+    const p = producto(req.params.id);
+    const b = req.body ?? {};
+    db.prepare('UPDATE productos SET nombre = ?, costo = ?, precio = ? WHERE id = ?')
+      .run(nombre(b.nombre), dinero(b.costo, 'lo que te costó'), dinero(b.precio, 'el precio de venta'), p.id);
+    res.json(producto(p.id));
+  });
+
+  api.delete('/productos/:id', auth.soloDueno, (req, res) => {
+    db.prepare('UPDATE productos SET archivado_en = ? WHERE id = ?').run(Date.now(), producto(req.params.id).id);
+    res.json({ ok: true });
+  });
+
+  api.put('/productos/:id/foto', express.raw({ type: 'image/*', limit: '12mb' }), async (req, res) => {
+    const p = producto(req.params.id);
+    if (!Buffer.isBuffer(req.body)) throw new ErrorUsuario('Ese archivo no es una foto.');
+    const base = randomBytes(16).toString('hex');
+    let grande, chica;
+    try {
+      const opciones = { limitInputPixels: 50_000_000 };
+      const { format } = await sharp(req.body, opciones).metadata();
+      if (!['jpeg', 'png', 'webp', 'heif', 'gif'].includes(format)) throw new Error('formato');
+      // Se vuelve a codificar: borra ubicación GPS y cualquier cosa escondida en el archivo.
+      const img = sharp(req.body, opciones).rotate();
+      [grande, chica] = await Promise.all([
+        img.clone().resize(1000, 1000, { fit: 'inside', withoutEnlargement: true }).webp({ quality: 80 }).toBuffer(),
+        img.clone().resize(400, 400, { fit: 'cover' }).webp({ quality: 74 }).toBuffer(),
+      ]);
+    } catch {
+      throw new ErrorUsuario('No se pudo leer esa foto. Prueba con otra.');
+    }
+    await Promise.all([
+      fs.writeFile(path.join(dirFotos, `${base}.webp`), grande),
+      fs.writeFile(path.join(dirFotos, `${base}-m.webp`), chica),
+    ]);
+    const anterior = producto(p.id).foto;
+    db.prepare('UPDATE productos SET foto = ? WHERE id = ?').run(base, p.id);
+    if (anterior) {
+      await Promise.all(['', '-m'].map((s) => fs.rm(path.join(dirFotos, `${anterior}${s}.webp`), { force: true })));
+    }
+    res.json(producto(p.id));
+  });
+
+  // ---------- movimientos ----------
+  api.post('/movimientos', (req, res) => {
+    const b = req.body ?? {};
+    const id = uuid(b.uuid);
+    if (!['entrada', 'venta', 'perdida'].includes(b.tipo)) throw new ErrorUsuario('Solicitud inválida.');
+    const cantidad = entero(b.cantidad, 1, MAX_CANTIDAD, 'La cantidad debe ser 1 o más.');
+    const monto = b.tipo === 'perdida' ? 0 : dinero(b.monto, 'el precio');
+    const r = db.transaction(() => {
+      // Si el celular reintenta por mala señal, no se anota dos veces.
+      const previo = db.prepare('SELECT id, producto_id FROM movimientos WHERE uuid = ?').get(id);
+      if (previo) return { id: previo.id, producto: leer.get(previo.producto_id) };
+      const p = producto(b.producto_id);
+      const mov = mover({ uuid: id, p, usuario_id: req.usuario.id, tipo: b.tipo, cantidad, monto });
+      return { id: mov, producto: producto(p.id) };
+    })();
+    res.status(201).json(r);
+  });
+
+  api.get('/movimientos', (req, res) => {
+    const antes = Number(req.query.antes) || Number.MAX_SAFE_INTEGER;
+    const solo = req.usuario.rol === 'dueño' ? null : req.usuario.id; // cada empleado ve lo suyo
+    res.json(db.prepare(`
+      SELECT m.id, m.tipo, m.cantidad, m.precio, m.costo, m.creado_en, m.anulado_en,
+             p.nombre, p.foto, u.nombre AS usuario
+      FROM movimientos m JOIN productos p ON p.id = m.producto_id LEFT JOIN usuarios u ON u.id = m.usuario_id
+      WHERE m.id < ? AND (? IS NULL OR m.usuario_id = ?) ORDER BY m.id DESC LIMIT 50`).all(antes, solo, solo));
+  });
+
+  api.post('/movimientos/:id/anular', (req, res) => {
+    db.transaction(() => {
+      const m = db.prepare('SELECT * FROM movimientos WHERE id = ?').get(Number(req.params.id) || 0);
+      if (!m || (req.usuario.rol !== 'dueño' && m.usuario_id !== req.usuario.id)) throw new ErrorUsuario('Ese movimiento no existe.', 404);
+      if (m.anulado_en) return;
+      const p = db.prepare('SELECT * FROM productos WHERE id = ?').get(m.producto_id);
+      let { stock, costo } = p;
+      if (m.tipo === 'entrada') {
+        const posterior = db.prepare('SELECT 1 FROM movimientos WHERE producto_id = ? AND id > ? AND anulado_en IS NULL').get(p.id, m.id);
+        if (posterior || stock < m.cantidad) {
+          throw new ErrorUsuario('Este producto tiene movimientos después de esta entrada. Anula esos primero.', 409);
+        }
+        stock -= m.cantidad;
+        if (costo === m.costo_despues) costo = m.costo_antes; // si lo editaron a mano, se respeta
+      } else {
+        costo = Math.round((stock * costo + m.cantidad * m.costo) / (stock + m.cantidad));
+        stock += m.cantidad;
+      }
+      db.prepare('UPDATE productos SET stock = ?, costo = ? WHERE id = ?').run(stock, costo, p.id);
+      db.prepare('UPDATE movimientos SET anulado_en = ? WHERE id = ?').run(Date.now(), m.id);
+    })();
+    res.json({ ok: true });
+  });
+
+  // ---------- ganancias ----------
+  api.get('/resumen', auth.soloDueno, (req, res) => {
+    const desde = Number(req.query.desde) || 0; // lo calcula el celular, con su hora local
+    const periodo = db.prepare(`
+      SELECT COALESCE(SUM(CASE WHEN tipo = 'venta' THEN cantidad * precio END), 0) AS ventas,
+             COALESCE(SUM(CASE WHEN tipo = 'venta' THEN cantidad * costo END), 0) AS costo,
+             COALESCE(SUM(CASE WHEN tipo = 'perdida' THEN cantidad * costo END), 0) AS perdidas,
+             COALESCE(SUM(CASE WHEN tipo = 'venta' THEN cantidad END), 0) AS unidades
+      FROM movimientos WHERE anulado_en IS NULL AND creado_en >= ?`).get(desde);
+    const inventario = db.prepare(`
+      SELECT COALESCE(SUM(stock), 0) AS unidades, COALESCE(SUM(stock * costo), 0) AS costo,
+             COALESCE(SUM(stock * precio), 0) AS venta
+      FROM productos WHERE archivado_en IS NULL`).get();
+    const mejores = db.prepare(`
+      SELECT p.nombre, p.foto, SUM(m.cantidad) AS unidades, SUM(m.cantidad * (m.precio - m.costo)) AS ganancia
+      FROM movimientos m JOIN productos p ON p.id = m.producto_id
+      WHERE m.tipo = 'venta' AND m.anulado_en IS NULL AND m.creado_en >= ?
+      GROUP BY p.id ORDER BY ganancia DESC LIMIT 5`).all(desde);
+    res.json({ periodo: { ...periodo, ganancia: periodo.ventas - periodo.costo - periodo.perdidas }, inventario, mejores });
+  });
+
+  api.use((req, res) => res.status(404).json({ error: 'No existe.' }));
+
+  app.use((err, req, res, next) => {
+    if (res.headersSent) return next(err);
+    if (err instanceof ErrorUsuario) return res.status(err.estado).json({ error: err.message });
+    if (err.type === 'entity.too.large') return res.status(413).json({ error: 'La foto pesa demasiado.' });
+    if (err.status >= 400 && err.status < 500) return res.status(err.status).json({ error: 'Solicitud inválida.' });
+    console.error(err);
+    res.status(500).json({ error: 'Algo falló en el servidor. Prueba otra vez.' });
+  });
+  return app;
+}

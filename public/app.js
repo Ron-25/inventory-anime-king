@@ -1,0 +1,651 @@
+const raiz = document.getElementById('app');
+const aviso = document.getElementById('aviso');
+let config = { moneda: 'USD', decimales: 2 };
+let productos = [];
+let yo = { nombre: '', rol: 'empleado' };
+const esDueno = () => yo.rol === 'dueño';
+let vista = 'inventario';
+let busqueda = '';
+let periodo = 'hoy';
+
+// ---------- utilidades ----------
+// Todo texto entra como texto, nunca como HTML: un nombre raro no puede inyectar código.
+function h(etiqueta, attrs = {}, ...hijos) {
+  const el = document.createElement(etiqueta);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (v === true) el.setAttribute(k, '');
+    else if (v !== false && v != null) el.setAttribute(k, v);
+  }
+  el.append(...hijos.flat().filter((x) => x != null && x !== false));
+  return el;
+}
+function icono(d) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  const p = document.createElementNS(ns, 'path');
+  p.setAttribute('d', d);
+  svg.append(p);
+  return svg;
+}
+const CORONA = 'M3 7l4.5 4L12 4l4.5 7L21 7l-2 12H5z';
+const ICONOS = {
+  inventario: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
+  nuevo: 'M12 5v14M5 12h14',
+  movimientos: 'M7 4v16M3 8l4-4 4 4M17 20V4M13 16l4 4 4-4',
+  ganancias: 'M3 17l6-6 4 4 8-9M15 6h6v6',
+};
+
+function plata(centavos) {
+  return new Intl.NumberFormat('es-US', {
+    style: 'currency', currency: config.moneda, currencyDisplay: 'narrowSymbol',
+    minimumFractionDigits: config.decimales, maximumFractionDigits: config.decimales,
+  }).format(centavos / 100);
+}
+// Acepta 12.50, 12,50 y 1,234.50. Devuelve centavos, o null si no es un monto.
+function aCentavos(texto) {
+  let t = texto.replace(/[\s$]/g, '');
+  if (!/^\d[\d.,]*$/.test(t)) return null;
+  const m = config.decimales > 0 && t.match(/^(.*)[.,](\d{0,2})$/);
+  const enteros = (m ? m[1] : t).replace(/[.,]/g, '') || '0';
+  return Number(enteros) * 100 + (m ? Number(m[2].padEnd(2, '0')) : 0);
+}
+const aTexto = (c) => (c / 100).toFixed(config.decimales).replace(/\.00$/, '');
+const uuid = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+const normal = (t) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+async function api(metodo, ruta, cuerpo) {
+  const esFoto = cuerpo instanceof Blob;
+  let r;
+  try {
+    r = await fetch(`/api${ruta}`, {
+      method: metodo,
+      headers: { 'X-Anime-King': '1', ...(cuerpo && { 'Content-Type': esFoto ? cuerpo.type || 'image/jpeg' : 'application/json' }) },
+      body: esFoto ? cuerpo : cuerpo && JSON.stringify(cuerpo),
+      signal: AbortSignal.timeout(esFoto ? 60000 : 15000),
+    });
+  } catch {
+    throw new Error('No hay conexión. Revisa tu internet y prueba otra vez.');
+  }
+  const datos = await r.json().catch(() => ({}));
+  if (r.status === 401 && ruta !== '/entrar') { pantallaEntrar(); }
+  if (!r.ok) throw new Error(datos.error ?? 'Algo falló. Prueba otra vez.');
+  return datos;
+}
+
+let relojAviso;
+function avisar(texto, accion) {
+  clearTimeout(relojAviso);
+  aviso.replaceChildren(h('span', {}, texto), ...(accion ? [h('button', { class: 'enlace', onclick: () => { aviso.replaceChildren(); accion.hacer(); } }, accion.texto)] : []));
+  relojAviso = setTimeout(() => aviso.replaceChildren(), accion ? 7000 : 3500);
+}
+
+// Evita dobles toques: mientras trabaja, el botón queda apagado.
+async function enviar(boton, error, tarea) {
+  if (boton.disabled) return;
+  boton.disabled = true;
+  error.textContent = '';
+  try { await tarea(); } catch (e) { error.textContent = e.message; } finally { boton.disabled = false; }
+}
+
+const imagen = (foto, chica = true) => foto
+  ? h('img', { src: `/fotos/${foto}${chica ? '-m' : ''}.webp`, alt: '', loading: 'lazy', decoding: 'async' })
+  : icono(CORONA);
+
+function hoja(titulo, ...contenido) {
+  const d = h('dialog', { 'aria-label': titulo, onclose: () => d.remove(), onclick: (e) => { if (e.target === d) d.close(); } },
+    h('div', { class: 'cabeza' }, h('h2', {}, titulo), h('button', { class: 'cerrar', type: 'button', 'aria-label': 'Cerrar', onclick: () => d.close() }, '×')),
+    ...contenido);
+  document.body.append(d);
+  d.showModal();
+  return d;
+}
+
+// ---------- entrar ----------
+function pantallaEntrar() {
+  document.querySelectorAll('dialog').forEach((d) => d.close());
+  if (raiz.querySelector('.entrar')) return;
+  const error = h('p', { class: 'error', role: 'alert' });
+  const boton = h('button', { class: 'boton' }, 'Entrar');
+  const u = h('input', { name: 'usuario', autocomplete: 'username', autocapitalize: 'none', required: true });
+  const c = h('input', { name: 'clave', type: 'password', autocomplete: 'current-password', required: true });
+  raiz.replaceChildren(h('div', { class: 'entrar' },
+    h('img', { src: '/logo.webp', width: 554, height: 140, alt: 'Anime King' }),
+    h('form', { onsubmit: (e) => {
+      e.preventDefault();
+      enviar(boton, error, async () => {
+        yo = await api('POST', '/entrar', { usuario: u.value, clave: c.value });
+        await abrir('inventario');
+      });
+    } }, h('label', {}, 'Usuario', u), h('label', {}, 'Contraseña', c), error, boton)));
+}
+
+// ---------- estructura ----------
+let turno = 0;
+async function abrir(cual) {
+  vista = cual;
+  const mio = ++turno;
+  const main = h('main', {}, h('header', { class: 'tope' }, h('img', { src: '/logo.webp', width: 554, height: 140, alt: 'Anime King' })));
+  const tab = (id, texto) => h('button', { 'aria-current': vista === id && 'page', onclick: () => abrir(id) }, icono(ICONOS[id]), texto);
+  const nav = h('nav', { class: 'nav', 'aria-label': 'Secciones' },
+    tab('inventario', 'Inventario'),
+    h('button', { class: 'nuevo', onclick: nuevoProducto }, icono(ICONOS.nuevo), 'Nuevo'),
+    tab('movimientos', 'Movimientos'), esDueno() && tab('ganancias', 'Ganancias'));
+  raiz.replaceChildren(main, nav);
+  scrollTo(0, 0);
+  try {
+    const contenido = await { inventario: verInventario, movimientos: verMovimientos, ganancias: verGanancias }[cual]();
+    if (mio === turno && main.isConnected) main.append(...contenido);
+  } catch (e) {
+    if (mio === turno && main.isConnected) {
+      main.append(h('div', { class: 'vacio' }, h('p', {}, e.message), h('button', { class: 'boton', onclick: () => abrir(cual) }, 'Reintentar')));
+    }
+  }
+}
+const refrescar = () => (vista === 'inventario' && pintarRejilla ? cargarProductos().then(() => pintarRejilla()) : abrir(vista));
+
+// ---------- inventario ----------
+let pintarRejilla;
+async function cargarProductos() { productos = await api('GET', '/productos'); }
+
+async function verInventario() {
+  await cargarProductos();
+  const caja = h('div');
+  const buscar = h('input', { type: 'search', placeholder: 'Buscar producto', 'aria-label': 'Buscar producto', value: busqueda, enterkeyhint: 'search',
+    oninput: () => { busqueda = buscar.value; pintarRejilla(); } });
+  const barra = h('div', { class: 'buscar' }, buscar);
+  pintarRejilla = () => {
+    barra.hidden = !productos.length;
+    if (!productos.length) {
+      return caja.replaceChildren(h('div', { class: 'vacio' }, h('h1', {}, 'Agrega tu primer producto'),
+        h('p', {}, 'Ponle foto, lo que te costó y a cuánto lo vendes.'),
+        h('button', { class: 'boton', onclick: nuevoProducto }, 'Agregar producto')));
+    }
+    const q = normal(busqueda.trim());
+    const lista = productos.filter((p) => normal(p.nombre).includes(q));
+    caja.replaceChildren(lista.length
+      ? h('ul', { class: 'rejilla' }, lista.map(ficha))
+      : h('div', { class: 'vacio' }, h('p', {}, `No hay productos con “${busqueda.trim()}”.`)));
+  };
+  pintarRejilla();
+  return [barra, caja];
+}
+
+const existencias = (n) => (n === 0 ? 'Agotado' : n <= 2 ? `Solo ${n === 1 ? 'queda 1' : `quedan ${n}`}` : `${n} disponibles`);
+
+const ficha = (p) => h('li', {}, h('button', { class: `ficha ${p.stock ? '' : 'agotado'}`, onclick: () => hojaProducto(p) },
+  h('span', { class: 'foto' }, imagen(p.foto), h('span', { class: 'etiqueta' }, plata(p.precio))),
+  h('strong', {}, p.nombre),
+  h('small', { class: p.stock <= 2 ? 'pierde' : 'suave' }, existencias(p.stock))));
+
+function hojaProducto(p) {
+  let tipo = p.stock ? 'venta' : 'entrada';
+  let id = uuid();
+  const error = h('p', { class: 'error', role: 'alert' });
+  const cant = h('input', { inputmode: 'numeric', value: '1', 'aria-label': 'Cantidad', autocomplete: 'off', oninput: () => cambio(), onfocus: () => cant.select() });
+  const monto = h('input', { inputmode: 'decimal', autocomplete: 'off', oninput: () => cambio(), onfocus: () => monto.select() });
+  const etiquetaMonto = h('span');
+  const campoMonto = h('label', {}, etiquetaMonto, monto);
+  const resumen = h('p', { class: 'suave' });
+  const boton = h('button', { class: 'boton' });
+  const n = () => (/^\d{1,6}$/.test(cant.value.trim()) ? Number(cant.value) : 0);
+  const sumar = (d) => { cant.value = Math.max(1, n() + d); cambio(); };
+
+  const TIPOS = { venta: 'Vender', entrada: 'Entrada', perdida: 'Pérdida' };
+  const botones = Object.entries(TIPOS).map(([t, texto]) => h('button', { type: 'button', onclick: () => elegir(t) }, texto));
+  function elegir(t) {
+    tipo = t;
+    botones.forEach((b, i) => b.setAttribute('aria-pressed', Object.keys(TIPOS)[i] === t));
+    monto.value = aTexto(t === 'venta' ? p.precio : p.costo);
+    etiquetaMonto.textContent = t === 'venta' ? 'Precio por unidad' : 'Costo por unidad';
+    campoMonto.hidden = t === 'perdida';
+    boton.className = `boton ${t}`;
+    cambio();
+  }
+  function cambio() {
+    id = uuid();
+    error.textContent = '';
+    const c = n(), m = aCentavos(monto.value);
+    const total = c && m !== null ? plata(c * m) : '';
+    boton.textContent = { venta: `Vender ${c || ''} por ${total}`, entrada: `Agregar ${c || ''} al inventario`, perdida: `Descontar ${c || ''}` }[tipo];
+    boton.disabled = !c || (tipo !== 'perdida' && m === null);
+    resumen.className = 'suave';
+    if (tipo !== 'entrada' && c > p.stock) {
+      resumen.textContent = p.stock ? `Solo hay ${p.stock}.` : 'Está agotado. Anota una entrada primero.';
+      boton.disabled = true;
+    } else if (tipo === 'venta') {
+      if (!esDueno()) { resumen.textContent = ''; return; }
+      const g = c * ((m ?? 0) - p.costo);
+      resumen.textContent = m === null ? '' : g >= 0 ? `Ganas ${plata(g)}` : `Pierdes ${plata(-g)} con este precio`;
+      resumen.className = g >= 0 ? 'gana' : 'pierde';
+    } else if (tipo === 'entrada') resumen.textContent = total && `Gastas ${total}. Quedarán ${p.stock + c}.`;
+    else resumen.textContent = `Para lo dañado, perdido o regalado.${esDueno() ? ` Resta ${plata(c * p.costo)} de tu ganancia.` : ''}`;
+  }
+
+  const fila = (a, b, clase) => h('div', { class: 'fila' }, h('dt', { class: 'suave' }, a), h('dd', { class: clase }, b));
+  const d = hoja(p.nombre,
+    h('div', { class: 'detalle' }, h('div', { class: 'foto' }, imagen(p.foto, false)),
+      h('dl', {}, fila('Hay', String(p.stock)), fila('Costó', plata(p.costo)), fila('Se vende', plata(p.precio)),
+        esDueno() && fila('Ganas', plata(p.precio - p.costo), p.precio >= p.costo ? 'gana' : 'pierde'))),
+    h('form', { onsubmit: (e) => {
+      e.preventDefault();
+      enviar(boton, error, async () => {
+        const c = n();
+        const r = await api('POST', '/movimientos', { uuid: id, producto_id: p.id, tipo, cantidad: c, monto: aCentavos(monto.value) ?? 0 });
+        d.close();
+        sello({ venta: '¡Vendido!', entrada: '¡Adentro!', perdida: 'Anotado' }[tipo]);
+        avisar({ venta: `Vendido: ${c} ${p.nombre}`, entrada: `Agregado: ${c} ${p.nombre}`, perdida: `Descontado: ${c} ${p.nombre}` }[tipo],
+          { texto: 'Deshacer', hacer: () => anular(r.id) });
+        refrescar().catch((x) => avisar(x.message));
+      });
+    } },
+      h('div', { class: 'opciones', role: 'group', 'aria-label': 'Qué quieres anotar' }, botones),
+      h('div', { class: 'dos' },
+        h('div', { class: 'campo' }, 'Cantidad', h('div', { class: 'pasos' },
+          h('button', { type: 'button', 'aria-label': 'Quitar uno', onclick: () => sumar(-1) }, '−'), cant,
+          h('button', { type: 'button', 'aria-label': 'Sumar uno', onclick: () => sumar(1) }, '+'))),
+        campoMonto),
+      resumen, error, boton),
+    h('div', { class: 'pie' },
+      h('button', { class: 'enlace', onclick: () => { d.close(); formProducto(p); } }, 'Editar producto')));
+  elegir(tipo);
+  boton.focus({ preventScroll: true });
+}
+
+async function anular(id) {
+  try {
+    await api('POST', `/movimientos/${id}/anular`);
+    avisar('Movimiento anulado');
+    await refrescar();
+  } catch (e) { avisar(e.message); }
+}
+
+// Achica la foto en el celular antes de mandarla: sube rápido aun con datos móviles.
+async function achicar(archivo) {
+  try {
+    const bmp = await createImageBitmap(archivo, { imageOrientation: 'from-image' });
+    const k = Math.min(1, 1200 / Math.max(bmp.width, bmp.height));
+    const lienzo = h('canvas', { width: Math.round(bmp.width * k), height: Math.round(bmp.height * k) });
+    const ctx = lienzo.getContext('2d');
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, lienzo.width, lienzo.height);
+    ctx.drawImage(bmp, 0, 0, lienzo.width, lienzo.height);
+    bmp.close();
+    return (await new Promise((r) => lienzo.toBlob(r, 'image/jpeg', 0.85))) ?? archivo;
+  } catch { return archivo; }
+}
+
+function formProducto(p) {
+  let archivo = null;
+  let url = null;
+  const error = h('p', { class: 'error', role: 'alert' });
+  const marco = h('span', { class: 'foto' }, imagen(p.foto));
+  const textoFoto = h('span', {}, p.foto ? 'Cambiar foto' : 'Agregar foto');
+  const entradaFoto = h('input', { type: 'file', accept: 'image/*', 'aria-label': 'Foto del producto', onchange: () => {
+    if (!entradaFoto.files[0]) return;
+    archivo = entradaFoto.files[0];
+    if (url) URL.revokeObjectURL(url);
+    url = URL.createObjectURL(archivo);
+    marco.replaceChildren(h('img', { src: url, alt: '' }));
+    textoFoto.textContent = 'Cambiar foto';
+  } });
+  const nombre = h('input', { required: true, maxlength: 120, value: p.nombre, autocomplete: 'off' });
+  const dinero = (v) => h('input', { required: true, inputmode: 'decimal', autocomplete: 'off', placeholder: '0.00', value: v, oninput: () => margen() });
+  const costo = dinero(aTexto(p.costo));
+  const precio = dinero(aTexto(p.precio));
+  const gana = h('p');
+  const boton = h('button', { class: 'boton' }, 'Guardar cambios');
+  function margen() {
+    const c = aCentavos(costo.value), v = aCentavos(precio.value);
+    const ok = esDueno() && c !== null && v !== null;
+    gana.hidden = !ok;
+    gana.className = v >= c ? 'gana' : 'pierde';
+    gana.textContent = ok ? (v >= c ? `Ganas ${plata(v - c)} en cada uno` : `Pierdes ${plata(c - v)} en cada uno`) : '';
+  }
+  margen();
+
+  const borrar = esDueno() && h('button', { class: 'enlace pierde', type: 'button', onclick: () => {
+    if (!borrar.dataset.seguro) {
+      borrar.dataset.seguro = '1';
+      borrar.textContent = 'Toca otra vez para eliminar';
+      return;
+    }
+    enviar(borrar, error, async () => {
+      await api('DELETE', `/productos/${p.id}`);
+      d.close();
+      avisar(`Eliminado: ${p.nombre}`);
+      await refrescar();
+    });
+  } }, 'Eliminar producto');
+
+  const d = hoja('Editar producto',
+    h('form', { onsubmit: (e) => {
+      e.preventDefault();
+      enviar(boton, error, async () => {
+        const datos = { nombre: nombre.value, costo: aCentavos(costo.value), precio: aCentavos(precio.value) };
+        if (datos.costo === null) throw new Error('Escribe cuánto te costó, por ejemplo 12.50.');
+        if (datos.precio === null) throw new Error('Escribe a cuánto lo vendes, por ejemplo 25.');
+        await api('PUT', `/productos/${p.id}`, datos);
+        if (archivo) {
+          try { await api('PUT', `/productos/${p.id}/foto`, await achicar(archivo)); }
+          catch (x) { throw new Error(`Los cambios se guardaron, pero la foto no. ${x.message}`); }
+        }
+        d.close();
+        avisar('Cambios guardados');
+        await refrescar();
+      });
+    } },
+      h('label', { class: 'subir' }, marco, textoFoto, entradaFoto),
+      h('label', {}, 'Nombre', nombre),
+      h('div', { class: 'dos' }, h('label', {}, 'Me costó', costo), h('label', {}, 'Lo vendo a', precio)),
+      gana,
+      error, boton),
+    borrar && h('div', { class: 'pie' }, borrar));
+  d.addEventListener('close', () => { if (url) URL.revokeObjectURL(url); });
+}
+
+// ---------- nuevo producto: un paso por pantalla ----------
+const vibrar = (ms) => navigator.vibrate?.(ms);
+
+// Un golpe visual corto para celebrar; no bloquea la pantalla.
+function sello(texto) {
+  const s = h('div', { class: 'sello', 'aria-hidden': 'true' }, h('span', {}, texto));
+  document.body.append(s);
+  vibrar(30);
+  setTimeout(() => s.remove(), 900);
+}
+
+function nuevoProducto() {
+  const PASOS = ['foto', 'nombre', 'costo', 'precio', 'cantidad'];
+  const d = { uuid: uuid(), nombre: '', costo: '', precio: '', cantidad: '' };
+  let paso = 0, foto = null, url = null, guardado = null, ocupado = false;
+
+  const marco = h('div', { class: 'foto' }, imagen(null));
+  const etiqueta = h('span', { class: 'etiqueta', hidden: true });
+  const nombreCarta = h('strong');
+  const carta = h('div', { class: 'carta' }, h('div', { class: 'ventana' }, marco, etiqueta), nombreCarta);
+  const puntos = h('div', { class: 'puntos', 'aria-hidden': 'true' }, PASOS.map(() => h('i')));
+  const atras = h('button', { class: 'cerrar', type: 'button', onclick: () => (paso && !guardado ? ir(paso - 1) : hojaJuego.close()) });
+  const zona = h('div', { class: 'zona' });
+  const error = h('p', { class: 'error', role: 'alert' });
+  const hojaJuego = h('dialog', { class: 'juego', 'aria-label': 'Nuevo producto', onkeydown: teclado,
+    onclose: () => { if (url) URL.revokeObjectURL(url); hojaJuego.remove(); if (guardado) abrir('inventario'); } },
+    h('div', { class: 'cabeza' }, atras, puntos, h('span', { class: 'hueco' })), carta, zona, error);
+
+  // La pieza recién puesta "cae" sobre la carta.
+  function pum(el) {
+    vibrar(15);
+    el.classList.remove('pum');
+    void el.offsetWidth;
+    el.classList.add('pum');
+  }
+  const titulo = (t) => h('h2', { tabindex: '-1' }, t);
+
+  function ir(n) {
+    paso = n;
+    error.textContent = '';
+    atras.textContent = n ? '‹' : '×';
+    atras.setAttribute('aria-label', n ? 'Atrás' : 'Cerrar');
+    [...puntos.children].forEach((p, i) => p.classList.toggle('lleno', i < n));
+    zona.replaceChildren(...{ foto: pasoFoto, nombre: pasoNombre, costo: () => pasoMonto('costo', '¿Cuánto costó?'),
+      precio: () => pasoMonto('precio', '¿A cuánto se vende?'), cantidad: pasoCantidad }[PASOS[n]]());
+    (zona.querySelector('input[type=text]') ?? zona.querySelector('h2')).focus({ preventScroll: true });
+  }
+
+  function pasoFoto() {
+    const elegir = (texto, clase, camara) => {
+      const i = h('input', { type: 'file', accept: 'image/*', capture: camara && 'environment', 'aria-label': texto, onchange: () => {
+        const archivo = i.files[0];
+        if (!archivo) return;
+        foto = achicar(archivo); // se va preparando mientras siguen los demás pasos
+        if (url) URL.revokeObjectURL(url);
+        url = URL.createObjectURL(archivo);
+        marco.replaceChildren(h('img', { src: url, alt: '' }));
+        pum(marco);
+        ir(1);
+      } });
+      return h('label', { class: `boton ${clase}` }, texto, i);
+    };
+    return [titulo('Tómale una foto'), elegir('Abrir la cámara', 'archivo', true), elegir('Elegir de mis fotos', 'archivo claro', false),
+      h('button', { class: 'enlace', type: 'button', onclick: () => ir(1) }, 'Seguir sin foto')];
+  }
+
+  function pasoNombre() {
+    const i = h('input', { type: 'text', maxlength: 120, value: d.nombre, autocomplete: 'off', enterkeyhint: 'next', 'aria-label': 'Nombre del producto', placeholder: 'Figura de Luffy' });
+    return [titulo('¿Cómo se llama?'), h('form', { onsubmit: (e) => {
+      e.preventDefault();
+      d.nombre = i.value.trim();
+      if (!d.nombre) { error.textContent = 'Escribe un nombre para seguir.'; return; }
+      nombreCarta.textContent = d.nombre;
+      pum(nombreCarta);
+      ir(2);
+    } }, i, h('button', { class: 'boton' }, 'Listo'))];
+  }
+
+  let tecla = null; // lo que hace cada tecla en el paso actual
+  function numeros({ valor, mostrar, conPunto, listo, texto }) {
+    const pantalla = h('output', { class: 'cifra pantalla' });
+    const ok = h('button', { class: 'boton', type: 'button', onclick: () => listo(valor) }, texto);
+    const pintar = () => { pantalla.textContent = mostrar(valor); ok.disabled = !valor || valor === '.'; };
+    tecla = (t) => {
+      let v = valor;
+      if (t === '⌫') v = v.slice(0, -1);
+      else if (t === 'ok') { if (!ok.disabled) listo(valor); return; }
+      else v = v === '0' && t !== '.' ? t : v + t;
+      if (!(conPunto ? /^\d{0,7}(\.\d{0,2})?$/ : /^\d{0,9}$/).test(v)) return;
+      valor = v;
+      vibrar(8);
+      pintar();
+    };
+    const teclas = ['1', '2', '3', '4', '5', '6', '7', '8', '9', conPunto ? '.' : '', '0', '⌫'].map((t) =>
+      t ? h('button', { type: 'button', 'aria-label': t === '⌫' ? 'Borrar' : t === '.' ? 'Punto' : t, onclick: () => tecla(t) }, t) : h('span'));
+    pintar();
+    return [pantalla, h('div', { class: 'teclas' }, teclas), ok];
+  }
+  function teclado(e) {
+    if (!['costo', 'precio', 'cantidad'].includes(PASOS[paso]) || !tecla || guardado) return;
+    const t = e.key === 'Backspace' ? '⌫' : e.key === ',' ? '.' : e.key;
+    if (/^[\d.⌫]$/.test(t)) { e.preventDefault(); tecla(t); }
+    else if (e.key === 'Enter' && !e.target.closest('button')) { e.preventDefault(); tecla('ok'); }
+  }
+
+  function pasoMonto(campo, pregunta) {
+    const simbolo = plata(0).replace(/[\d.,\s]/g, '');
+    return [titulo(pregunta), ...numeros({ valor: d[campo], conPunto: config.decimales > 0, texto: 'Listo',
+      mostrar: (v) => simbolo + (v ? v.replace(/^\d+/, (x) => Number(x).toLocaleString('en-US')) : '0'),
+      listo: (v) => {
+        d[campo] = v;
+        if (campo === 'precio') {
+          etiqueta.textContent = plata(aCentavos(v.startsWith('.') ? `0${v}` : v));
+          etiqueta.hidden = false;
+          pum(etiqueta);
+        }
+        ir(paso + 1);
+      } })];
+  }
+
+  function pasoCantidad() {
+    tecla = (t) => { if (/^[1-9]$/.test(t)) terminar(t); };
+    return [titulo('¿Cuántos hay?'),
+      h('div', { class: 'teclas' }, ['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((n) => h('button', { type: 'button', onclick: () => terminar(n) }, n))),
+      h('button', { class: 'boton claro', type: 'button', onclick: () => {
+        zona.replaceChildren(titulo('¿Cuántos hay?'), ...numeros({ valor: '', conPunto: false, mostrar: (v) => v || '0', listo: terminar, texto: 'Listo' }));
+        zona.querySelector('h2').focus({ preventScroll: true });
+      } }, 'Más de 9')];
+  }
+
+  async function terminar(n) {
+    if (ocupado) return;
+    ocupado = true;
+    error.textContent = '';
+    zona.classList.add('espera');
+    const centavos = (v) => aCentavos(v.startsWith('.') ? `0${v}` : v);
+    try {
+      const p = await api('POST', '/productos', { uuid: d.uuid, nombre: d.nombre, costo: centavos(d.costo), precio: centavos(d.precio), cantidad: Number(n) });
+      guardado = p;
+      await subirFoto();
+    } catch (e) { error.textContent = e.message; } finally { ocupado = false; zona.classList.remove('espera'); }
+  }
+  async function subirFoto() {
+    if (foto) {
+      try { await api('PUT', `/productos/${guardado.id}/foto`, await foto); }
+      catch (e) {
+        error.textContent = `El producto se guardó, pero la foto no. ${e.message}`;
+        const b = h('button', { class: 'boton', type: 'button', onclick: () => enviar(b, error, subirFoto) }, 'Subir la foto otra vez');
+        zona.replaceChildren(titulo('Falta la foto'), b, h('button', { class: 'enlace', type: 'button', onclick: () => hojaJuego.close() }, 'Dejarlo sin foto'));
+        return;
+      }
+    }
+    error.textContent = '';
+    await cargarProductos().catch(() => {});
+    final();
+  }
+
+  function final() {
+    [...puntos.children].forEach((p) => p.classList.add('lleno'));
+    atras.textContent = '×';
+    atras.setAttribute('aria-label', 'Cerrar');
+    vibrar([20, 40, 40]);
+    pum(carta);
+    carta.append(h('div', { class: 'chispas', 'aria-hidden': 'true' }, Array.from({ length: 10 }, () => icono(CORONA))));
+    zona.replaceChildren(titulo('¡Carta completa!'),
+      h('p', {}, productos.length === 1 ? 'Es la primera de la tienda.' : `La tienda ya tiene ${productos.length} cartas.`),
+      h('button', { class: 'boton', type: 'button', onclick: () => { hojaJuego.close(); nuevoProducto(); } }, 'Hacer otra'),
+      h('button', { class: 'enlace', type: 'button', onclick: () => hojaJuego.close() }, 'Ver inventario'));
+    zona.querySelector('h2').focus({ preventScroll: true });
+  }
+
+  busqueda = '';
+  document.body.append(hojaJuego);
+  hojaJuego.showModal();
+  ir(0);
+}
+
+// ---------- movimientos ----------
+async function verMovimientos() {
+  const primeros = await api('GET', '/movimientos');
+  const titulo = h('h1', {}, 'Movimientos');
+  if (!primeros.length) return [titulo, h('div', { class: 'vacio' }, h('p', {}, 'Aquí verás cada venta y cada entrada. Toca un producto del inventario para anotar la primera.')), !esDueno() && pieSesion()].filter(Boolean);
+  const caja = h('div');
+  const mas = h('button', { class: 'boton', onclick: () => enviar(mas, error, async () => agregar(await api('GET', `/movimientos?antes=${ultimo}`))) }, 'Ver más');
+  const error = h('p', { class: 'error', role: 'alert' });
+  let ultimo, dia, ul;
+  const NOMBRES = { venta: 'Venta', entrada: 'Entrada', perdida: 'Pérdida' };
+  function agregar(lista) {
+    for (const m of lista) {
+      const f = new Date(m.creado_en);
+      const deDia = f.toLocaleDateString('es', { weekday: 'long', day: 'numeric', month: 'long' });
+      if (deDia !== dia) {
+        dia = deDia;
+        caja.append(h('h2', { class: 'dia' }, f.toDateString() === new Date().toDateString() ? 'Hoy' : deDia[0].toUpperCase() + deDia.slice(1)), (ul = h('ul', { class: 'lista' })));
+      }
+      const monto = m.cantidad * (m.tipo === 'venta' ? m.precio : m.costo);
+      ul.append(h('li', { class: m.anulado_en && 'anulado' },
+        h('div', { class: 'mini' }, imagen(m.foto)),
+        h('div', {}, h('strong', {}, m.nombre),
+          h('small', { class: 'suave' }, `${NOMBRES[m.tipo]} de ${m.cantidad}, ${f.toLocaleTimeString('es', { hour: 'numeric', minute: '2-digit' })}${esDueno() && m.usuario ? `, ${m.usuario}` : ''}`)),
+        h('div', { class: 'der' },
+          h('span', { class: `monto ${m.tipo === 'venta' ? 'gana' : m.tipo === 'perdida' ? 'pierde' : ''}` }, `${m.tipo === 'venta' ? '+' : '−'}${plata(monto)}`),
+          m.anulado_en ? h('small', { class: 'suave' }, ' Anulado') : h('button', { class: 'enlace', 'aria-label': `Anular ${NOMBRES[m.tipo]} de ${m.nombre}`, onclick: (e) => {
+            const b = e.currentTarget;
+            if (b.dataset.seguro) return anular(m.id);
+            b.dataset.seguro = '1';
+            b.textContent = '¿Seguro?';
+          } }, 'Anular'))));
+    }
+    ultimo = lista.at(-1)?.id;
+    mas.hidden = lista.length < 50;
+  }
+  agregar(primeros);
+  return [titulo, caja, error, mas, !esDueno() && pieSesion()].filter(Boolean);
+}
+
+// ---------- ganancias ----------
+const PERIODOS = { hoy: 'Hoy', semana: 'Semana', mes: 'Mes', todo: 'Todo' };
+function inicioDe(p) {
+  const f = new Date();
+  f.setHours(0, 0, 0, 0);
+  if (p === 'semana') f.setDate(f.getDate() - ((f.getDay() + 6) % 7)); // desde el lunes
+  if (p === 'mes') f.setDate(1);
+  return p === 'todo' ? 0 : f.getTime();
+}
+
+async function verGanancias() {
+  const [r, equipo] = await Promise.all([api('GET', `/resumen?desde=${inicioDe(periodo)}`), api('GET', '/equipo')]);
+  const { periodo: t, inventario: inv } = r;
+  const fila = (a, b, clase) => h('div', { class: 'fila' }, h('dt', {}, a), h('dd', { class: clase }, b));
+  const cuando = { hoy: 'hoy', semana: 'esta semana', mes: 'este mes', todo: 'en total' }[periodo];
+  return [
+    h('div', { class: 'opciones', role: 'group', 'aria-label': 'Periodo' }, Object.entries(PERIODOS).map(([id, texto]) =>
+      h('button', { 'aria-pressed': String(id === periodo), onclick: () => { periodo = id; abrir('ganancias'); } }, texto))),
+    h('div', { class: 'gran' }, h('h1', {}, `${t.ganancia < 0 ? 'Perdiste' : 'Ganaste'} ${cuando}`),
+      h('p', { class: `cifra ${t.ganancia < 0 ? 'pierde' : 'gana'}` }, plata(Math.abs(t.ganancia)))),
+    h('dl', { class: 'cuenta' },
+      fila(`Vendiste ${t.unidades} ${t.unidades === 1 ? 'producto' : 'productos'}`, plata(t.ventas)),
+      fila('Te habían costado', `−${plata(t.costo)}`),
+      t.perdidas > 0 && fila('Dañado, perdido o regalado', `−${plata(t.perdidas)}`, 'pierde')),
+    h('section', { class: 'seccion' }, h('h2', {}, 'Lo que tienes en inventario'),
+      h('dl', { class: 'cuenta' },
+        fila('Unidades', inv.unidades.toLocaleString('es-US')), fila('Invertido', plata(inv.costo)), fila('Si lo vendes todo', plata(inv.venta)),
+        fila('Ganarías', plata(inv.venta - inv.costo), inv.venta >= inv.costo ? 'gana' : 'pierde'))),
+    r.mejores.length > 0 && h('section', { class: 'seccion' }, h('h2', {}, 'Lo que más te deja'),
+      h('ul', { class: 'lista' }, r.mejores.map((m) => h('li', {}, h('div', { class: 'mini' }, imagen(m.foto)),
+        h('div', {}, h('strong', {}, m.nombre), h('small', { class: 'suave' }, `${m.unidades} ${m.unidades === 1 ? 'vendido' : 'vendidos'}`)),
+        h('div', { class: 'der' }, plata(m.ganancia)))))),
+    verEquipo(equipo),
+    pieSesion(),
+  ].filter(Boolean);
+}
+
+const pieSesion = () => h('div', { class: 'pie seccion' }, h('span', { class: 'suave' }, `Entraste como ${yo.nombre}`),
+  h('button', { class: 'enlace', onclick: async () => { try { await api('POST', '/salir'); pantallaEntrar(); } catch (e) { avisar(e.message); } } }, 'Salir'));
+
+// ---------- equipo ----------
+const verEquipo = (equipo) => h('section', { class: 'seccion' }, h('h2', {}, 'Tu equipo'),
+  h('p', { class: 'suave' }, 'Agregan productos y anotan ventas. No ven las ganancias.'),
+  h('ul', { class: 'lista equipo' }, equipo.map((e) => h('li', {}, h('strong', {}, e.nombre),
+    h('button', { class: 'enlace', 'aria-label': `Cambiar acceso de ${e.nombre}`, onclick: () => hojaEmpleado(e) }, 'Cambiar')))),
+  h('button', { class: 'boton claro', onclick: () => hojaEmpleado() }, 'Agregar empleado'));
+
+function hojaEmpleado(e) {
+  const error = h('p', { class: 'error', role: 'alert' });
+  const boton = h('button', { class: 'boton' }, e ? 'Cambiar contraseña' : 'Agregar empleado');
+  const nombre = h('input', { required: true, maxlength: 50, autocomplete: 'off', autocapitalize: 'none' });
+  const clave = h('input', { required: true, minlength: 10, maxlength: 200, autocomplete: 'new-password', autocapitalize: 'none', spellcheck: 'false' });
+  const quitar = e && h('button', { class: 'enlace pierde', onclick: () => {
+    if (!quitar.dataset.seguro) { quitar.dataset.seguro = '1'; quitar.textContent = 'Toca otra vez para quitar el acceso'; return; }
+    enviar(quitar, error, async () => { await api('DELETE', `/equipo/${e.id}`); d.close(); avisar(`${e.nombre} ya no puede entrar`); await abrir('ganancias'); });
+  } }, 'Quitar acceso');
+  const d = hoja(e ? e.nombre : 'Agregar empleado', h('form', { onsubmit: (ev) => {
+    ev.preventDefault();
+    enviar(boton, error, async () => {
+      if (e) await api('PUT', `/equipo/${e.id}/clave`, { clave: clave.value });
+      else await api('POST', '/equipo', { nombre: nombre.value, clave: clave.value });
+      d.close();
+      avisar(e ? 'Contraseña cambiada' : `${nombre.value.trim()} ya puede entrar`);
+      if (!e) await abrir('ganancias');
+    });
+  } }, !e && h('label', {}, 'Nombre para entrar', nombre),
+    h('label', {}, e ? 'Contraseña nueva' : 'Contraseña', clave, h('small', { class: 'suave' }, '10 letras o más. Una frase corta sirve.')), error, boton),
+    quitar && h('div', { class: 'pie' }, quitar));
+}
+
+// ---------- arranque ----------
+// Si otra persona vendió algo, al volver a la app se ve lo último.
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && vista === 'inventario' && raiz.querySelector('main') && !document.querySelector('dialog')) refrescar().catch(() => {});
+});
+async function arrancar() {
+  try {
+    config = await api('GET', '/config');
+    yo = await api('GET', '/yo');
+    await abrir('inventario');
+  } catch (e) {
+    if (!raiz.querySelector('.entrar')) {
+      raiz.replaceChildren(h('div', { class: 'vacio' }, h('p', {}, e.message), h('button', { class: 'boton', onclick: arrancar }, 'Reintentar')));
+    }
+  }
+}
+arrancar();
