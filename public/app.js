@@ -7,6 +7,9 @@ const esDueno = () => yo.rol === 'dueño';
 let vista = 'inventario';
 let busqueda = '';
 let periodo = 'hoy';
+let filtro = 'todos';
+let modo = 'lista';
+try { modo = localStorage.getItem('modo') === 'fotos' ? 'fotos' : 'lista'; } catch { /* sin almacenamiento */ }
 
 // ---------- utilidades ----------
 // Todo texto entra como texto, nunca como HTML: un nombre raro no puede inyectar código.
@@ -156,23 +159,56 @@ async function verInventario() {
   const caja = h('div');
   const buscar = h('input', { type: 'search', placeholder: 'Buscar producto', 'aria-label': 'Buscar producto', value: busqueda, enterkeyhint: 'search',
     oninput: () => { busqueda = buscar.value; pintarRejilla(); } });
-  const barra = h('div', { class: 'buscar' }, buscar);
+  const barraBuscar = h('div', { class: 'buscar' }, buscar);
+  const cuantos = h('p', { class: 'suave' });
+  const botonesModo = Object.entries({ lista: ['Ver como lista', 'M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01'], fotos: ['Ver fotos grandes', ICONOS.inventario] })
+    .map(([id, [texto, dibujo]]) => h('button', { type: 'button', 'aria-label': texto, title: texto, onclick: () => {
+      modo = id;
+      try { localStorage.setItem('modo', id); } catch { /* sin almacenamiento */ }
+      pintarRejilla();
+    } }, icono(dibujo)));
+  const cabecera = h('header', { class: 'encabezado' }, h('div', {}, h('h1', {}, 'Productos'), cuantos),
+    h('div', { class: 'opciones modo', role: 'group', 'aria-label': 'Cómo ver los productos' }, botonesModo));
+  const filtros = h('div', { class: 'filtros', role: 'group', 'aria-label': 'Filtrar' });
   pintarRejilla = () => {
-    barra.hidden = !productos.length;
+    cabecera.hidden = barraBuscar.hidden = filtros.hidden = !productos.length;
     if (!productos.length) {
       return caja.replaceChildren(h('div', { class: 'vacio tarjeta' }, h('h1', {}, 'Agrega tu primer producto'),
         h('p', {}, 'Ponle foto, lo que te costó y a cuánto lo vendes.'),
         h('button', { class: 'boton', onclick: nuevoProducto }, 'Agregar producto')));
     }
+    const unidades = productos.reduce((n, p) => n + p.stock, 0);
+    cuantos.textContent = `${productos.length} ${productos.length === 1 ? 'producto' : 'productos'}, ${unidades} ${unidades === 1 ? 'unidad' : 'unidades'}`;
+    botonesModo.forEach((b, i) => b.setAttribute('aria-pressed', String(['lista', 'fotos'][i] === modo)));
+    filtros.replaceChildren(...Object.entries(FILTROS).map(([id, [texto, cumple]]) => h('button', { type: 'button', 'aria-pressed': String(id === filtro),
+      onclick: () => { filtro = id; pintarRejilla(); filtros.querySelector('[aria-pressed=true]').focus(); } },
+      texto, h('span', {}, String(productos.filter(cumple).length)))));
     const q = normal(busqueda.trim());
-    const lista = productos.filter((p) => normal(p.nombre).includes(q));
-    caja.replaceChildren(lista.length
-      ? h('ul', { class: 'rejilla' }, lista.map(ficha))
-      : h('div', { class: 'vacio tarjeta' }, h('p', {}, `No hay productos con “${busqueda.trim()}”.`)));
+    const lista = productos.filter((p) => FILTROS[filtro][1](p) && normal(p.nombre).includes(q));
+    caja.replaceChildren(!lista.length
+      ? h('div', { class: 'vacio tarjeta' }, h('p', {}, q ? `No hay productos con “${busqueda.trim()}”.` : filtro === 'pocos' ? 'Ningún producto está por acabarse.' : 'No tienes productos agotados.'))
+      : modo === 'fotos' ? h('ul', { class: 'rejilla' }, lista.map(ficha)) : listado(lista));
   };
   pintarRejilla();
-  return [barra, caja];
+  return [cabecera, barraBuscar, filtros, caja];
 }
+
+const FILTROS = {
+  todos: ['Todos', () => true],
+  pocos: ['Pocos', (p) => p.stock > 0 && p.stock <= 2],
+  agotados: ['Agotados', (p) => p.stock === 0],
+};
+
+// En el celular cada fila muestra lo esencial; en computadora se abren las columnas.
+const listado = (lista) => h('div', { class: `tarjeta tabla ${esDueno() ? 'con-ganancia' : ''}` },
+  h('div', { class: 'renglon columnas-titulo', 'aria-hidden': 'true' }, h('span'), h('span', {}, 'Producto'),
+    h('span', { class: 'ancho' }, 'Costó'), esDueno() && h('span', { class: 'ancho' }, 'Ganas'), h('span', { class: 'num' }, 'Precio')),
+  h('ul', {}, lista.map((p) => h('li', {}, h('button', { class: `renglon ${p.stock ? '' : 'agotado'}`, onclick: () => hojaProducto(p) },
+    h('span', { class: 'mini' }, imagen(p.foto)),
+    h('span', { class: 'que' }, h('strong', {}, p.nombre), h('span', { class: `chapa ${p.stock === 0 ? 'perdida' : p.stock <= 2 ? 'pocos' : ''}` }, existencias(p.stock))),
+    h('span', { class: 'ancho suave' }, h('span', { class: 'oculto' }, 'Costó '), plata(p.costo)),
+    esDueno() && h('span', { class: `ancho ${p.precio >= p.costo ? 'gana' : 'pierde'}` }, h('span', { class: 'oculto' }, 'Ganas '), plata(p.precio - p.costo)),
+    h('span', { class: 'num' }, h('span', { class: 'oculto' }, 'Se vende a '), plata(p.precio)))))));
 
 const existencias = (n) => (n === 0 ? 'Agotado' : n <= 2 ? `Solo ${n === 1 ? 'queda 1' : `quedan ${n}`}` : `${n} disponibles`);
 
@@ -519,6 +555,7 @@ function nuevoProducto() {
   }
 
   busqueda = '';
+  filtro = 'todos';
   document.body.append(hojaJuego);
   hojaJuego.showModal();
   ir(0);
