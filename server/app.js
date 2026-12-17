@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cifrarClave, crearAuth } from './auth.js';
+import { PERMISOS, TODOS, limpiarPermisos } from './permisos.js';
 
 const PUBLICO = path.join(path.dirname(fileURLToPath(import.meta.url)), '../public');
 const MAX_DINERO = 1e10; // centavos
@@ -71,44 +72,92 @@ export function crearApp({ db, dirDatos, seguro = true, proxy = false, moneda = 
 
   api.use(auth.exigir);
   api.use(express.json({ limit: '20kb' }));
-  api.get('/yo', (req, res) => res.json({ nombre: req.usuario.nombre, rol: req.usuario.rol }));
+  api.get('/yo', (req, res) => res.json(req.usuario));
 
-  // ---------- equipo (solo el dueño; las cuentas de dueño se manejan por consola) ----------
+  // ---------- roles y usuarios (solo el dueño) ----------
   const claveNueva = (v) => {
     if (typeof v !== 'string' || v.length < 10 || v.length > 200) throw new ErrorUsuario('La contraseña debe tener 10 caracteres o más.');
     return cifrarClave(v);
   };
-  const empleado = (id) => {
-    const e = db.prepare("SELECT id, nombre FROM usuarios WHERE id = ? AND rol = 'empleado' AND activo = 1").get(Number(id) || 0);
-    if (!e) throw new ErrorUsuario('Ese empleado ya no existe.', 404);
-    return e;
+  const corto = (v, mensaje) => {
+    const n = typeof v === 'string' ? v.trim() : '';
+    if (!n || n.length > 50) throw new ErrorUsuario(mensaje);
+    return n;
+  };
+  const leerRol = (id) => {
+    const r = db.prepare('SELECT * FROM roles WHERE id = ?').get(Number(id) || 0);
+    if (!r) throw new ErrorUsuario('Elige un rol.', 404);
+    return r;
+  };
+  const leerUsuario = (id) => {
+    const u = db.prepare('SELECT id, nombre, rol_id FROM usuarios WHERE id = ? AND activo = 1').get(Number(id) || 0);
+    if (!u) throw new ErrorUsuario('Ese usuario ya no existe.', 404);
+    return u;
   };
   const cerrarSesiones = db.prepare('DELETE FROM sesiones WHERE usuario_id = ?');
-  api.use('/equipo', auth.soloDueno);
-  api.get('/equipo', (req, res) => {
-    res.json(db.prepare("SELECT id, nombre FROM usuarios WHERE rol = 'empleado' AND activo = 1 ORDER BY nombre COLLATE NOCASE").all());
+  api.use(['/usuarios', '/roles'], auth.soloDueno);
+
+  api.get('/roles', (req, res) => {
+    const roles = db.prepare(`SELECT r.id, r.nombre, r.permisos, r.dueno, COUNT(u.id) AS usuarios
+      FROM roles r LEFT JOIN usuarios u ON u.rol_id = r.id AND u.activo = 1 GROUP BY r.id ORDER BY r.dueno DESC, r.nombre COLLATE NOCASE`).all();
+    res.json({ catalogo: PERMISOS, roles: roles.map((r) => ({ ...r, dueno: !!r.dueno, permisos: r.dueno ? TODOS : JSON.parse(r.permisos) })) });
   });
-  api.post('/equipo', async (req, res) => {
-    const n = typeof req.body?.nombre === 'string' ? req.body.nombre.trim() : '';
-    if (!n || n.length > 50) throw new ErrorUsuario('Escribe el nombre del empleado.');
+  const guardarRol = (req, id) => {
+    const n = corto(req.body?.nombre, 'Ponle un nombre al rol.');
+    const permisos = limpiarPermisos(req.body?.permisos);
+    if (!permisos) throw new ErrorUsuario('Solicitud inválida.');
+    if (db.prepare('SELECT 1 FROM roles WHERE nombre = ? AND id <> ?').get(n, id ?? 0)) throw new ErrorUsuario('Ya hay un rol con ese nombre.', 409);
+    if (id) db.prepare('UPDATE roles SET nombre = ?, permisos = ? WHERE id = ?').run(n, JSON.stringify(permisos), id);
+    else db.prepare('INSERT INTO roles (nombre, permisos) VALUES (?, ?)').run(n, JSON.stringify(permisos));
+  };
+  const rolEditable = (id) => {
+    const r = leerRol(id);
+    if (r.dueno) throw new ErrorUsuario('El rol de dueño no se puede cambiar.', 409);
+    return r;
+  };
+  api.post('/roles', (req, res) => { guardarRol(req); res.status(201).json({ ok: true }); });
+  api.put('/roles/:id', (req, res) => { guardarRol(req, rolEditable(req.params.id).id); res.json({ ok: true }); });
+  api.delete('/roles/:id', (req, res) => {
+    const r = rolEditable(req.params.id);
+    db.transaction(() => {
+      if (db.prepare('SELECT 1 FROM usuarios WHERE rol_id = ? AND activo = 1').get(r.id)) {
+        throw new ErrorUsuario('Hay usuarios con este rol. Cámbiales el rol primero.', 409);
+      }
+      db.prepare('UPDATE usuarios SET rol_id = NULL WHERE rol_id = ?').run(r.id);
+      db.prepare('DELETE FROM roles WHERE id = ?').run(r.id);
+    })();
+    res.json({ ok: true });
+  });
+
+  api.get('/usuarios', (req, res) => {
+    res.json(db.prepare(`SELECT u.id, u.nombre, u.rol_id, r.nombre AS rol FROM usuarios u JOIN roles r ON r.id = u.rol_id
+      WHERE u.activo = 1 ORDER BY r.dueno DESC, u.nombre COLLATE NOCASE`).all());
+  });
+  api.post('/usuarios', async (req, res) => {
+    const n = corto(req.body?.nombre, 'Escribe el nombre del usuario.');
     const clave = await claveNueva(req.body.clave);
-    // Si ya trabajó aquí antes, se reactiva su cuenta.
-    const r = db.prepare(`INSERT INTO usuarios (nombre, clave, rol) VALUES (?, ?, 'empleado')
-      ON CONFLICT(nombre) DO UPDATE SET clave = excluded.clave, activo = 1 WHERE activo = 0 AND rol = 'empleado'`).run(n, clave);
+    // Si ya tuvo acceso antes, se reactiva su cuenta y conserva su historial.
+    const r = db.prepare(`INSERT INTO usuarios (nombre, clave, rol_id) VALUES (?, ?, ?)
+      ON CONFLICT(nombre) DO UPDATE SET clave = excluded.clave, rol_id = excluded.rol_id, activo = 1 WHERE activo = 0`)
+      .run(n, clave, leerRol(req.body.rol_id).id);
     if (!r.changes) throw new ErrorUsuario('Ya hay alguien con ese nombre.', 409);
     res.status(201).json({ ok: true });
   });
-  api.put('/equipo/:id/clave', async (req, res) => {
-    const clave = await claveNueva(req.body?.clave);
-    const e = empleado(req.params.id);
-    db.prepare('UPDATE usuarios SET clave = ? WHERE id = ?').run(clave, e.id);
-    cerrarSesiones.run(e.id);
+  api.put('/usuarios/:id', async (req, res) => {
+    const clave = req.body?.clave ? await claveNueva(req.body.clave) : null;
+    const u = leerUsuario(req.params.id);
+    const rol = leerRol(req.body?.rol_id);
+    // Nadie se quita su propio rol: así siempre queda al menos un dueño.
+    if (u.id === req.usuario.id && rol.id !== u.rol_id) throw new ErrorUsuario('No puedes cambiar tu propio rol.', 409);
+    db.prepare('UPDATE usuarios SET rol_id = ?, clave = COALESCE(?, clave) WHERE id = ?').run(rol.id, clave, u.id);
+    if (clave) cerrarSesiones.run(u.id);
     res.json({ ok: true });
   });
-  api.delete('/equipo/:id', (req, res) => {
-    const e = empleado(req.params.id);
-    db.prepare('UPDATE usuarios SET activo = 0 WHERE id = ?').run(e.id);
-    cerrarSesiones.run(e.id);
+  api.delete('/usuarios/:id', (req, res) => {
+    const u = leerUsuario(req.params.id);
+    if (u.id === req.usuario.id) throw new ErrorUsuario('No puedes quitarte el acceso a ti.', 409);
+    db.prepare('UPDATE usuarios SET activo = 0 WHERE id = ?').run(u.id);
+    cerrarSesiones.run(u.id);
     res.json({ ok: true });
   });
 
@@ -120,6 +169,9 @@ export function crearApp({ db, dirDatos, seguro = true, proxy = false, moneda = 
     if (!p) throw new ErrorUsuario('Ese producto ya no existe.', 404);
     return p;
   };
+
+  // El costo solo sale del servidor si el rol lo permite.
+  const visible = (req, p) => (p && !req.puede('costos.ver') ? { ...p, costo: null } : p);
 
   const insertarMov = db.prepare(`
     INSERT INTO movimientos (uuid, producto_id, usuario_id, tipo, cantidad, precio, costo, costo_antes, costo_despues, creado_en)
@@ -149,10 +201,10 @@ export function crearApp({ db, dirDatos, seguro = true, proxy = false, moneda = 
   }
 
   api.get('/productos', (req, res) => {
-    res.json(db.prepare(`SELECT ${CAMPOS} FROM productos WHERE archivado_en IS NULL ORDER BY nombre COLLATE NOCASE`).all());
+    res.json(db.prepare(`SELECT ${CAMPOS} FROM productos WHERE archivado_en IS NULL ORDER BY nombre COLLATE NOCASE`).all().map((p) => visible(req, p)));
   });
 
-  api.post('/productos', (req, res) => {
+  api.post('/productos', auth.requiere('productos.crear'), (req, res) => {
     const b = req.body ?? {};
     const d = {
       uuid: uuid(b.uuid), nombre: nombre(b.nombre),
@@ -167,23 +219,28 @@ export function crearApp({ db, dirDatos, seguro = true, proxy = false, moneda = 
       if (cantidad) mover({ uuid: randomBytes(16).toString('hex'), p: producto(id), usuario_id: req.usuario.id, tipo: 'entrada', cantidad, monto: d.costo });
       return producto(id);
     })();
-    res.status(201).json(p);
+    res.status(201).json(visible(req, p));
   });
 
-  api.put('/productos/:id', (req, res) => {
+  api.put('/productos/:id', auth.requiere('productos.editar'), (req, res) => {
     const p = producto(req.params.id);
     const b = req.body ?? {};
     db.prepare('UPDATE productos SET nombre = ?, costo = ?, precio = ? WHERE id = ?')
-      .run(nombre(b.nombre), dinero(b.costo, 'lo que te costó'), dinero(b.precio, 'el precio de venta'), p.id);
-    res.json(producto(p.id));
+      .run(nombre(b.nombre), req.puede('costos.ver') ? dinero(b.costo, 'lo que te costó') : p.costo, dinero(b.precio, 'el precio de venta'), p.id);
+    res.json(visible(req, producto(p.id)));
   });
 
-  api.delete('/productos/:id', auth.soloDueno, (req, res) => {
+  api.delete('/productos/:id', auth.requiere('productos.eliminar'), (req, res) => {
     db.prepare('UPDATE productos SET archivado_en = ? WHERE id = ?').run(Date.now(), producto(req.params.id).id);
     res.json({ ok: true });
   });
 
-  api.put('/productos/:id/foto', express.raw({ type: 'image/*', limit: '12mb' }), async (req, res) => {
+  const puedeFoto = (req, res, next) => {
+    // Quien agrega un producto puede ponerle su primera foto; cambiarla ya es editar.
+    const primera = req.puede('productos.crear') && !producto(req.params.id).foto;
+    return primera ? next() : auth.requiere('productos.editar')(req, res, next);
+  };
+  api.put('/productos/:id/foto', puedeFoto, express.raw({ type: 'image/*', limit: '12mb' }), async (req, res) => {
     const p = producto(req.params.id);
     if (!Buffer.isBuffer(req.body)) throw new ErrorUsuario('Ese archivo no es una foto.');
     const base = randomBytes(16).toString('hex');
@@ -210,7 +267,7 @@ export function crearApp({ db, dirDatos, seguro = true, proxy = false, moneda = 
     if (anterior) {
       await Promise.all(['', '-m'].map((s) => fs.rm(path.join(dirFotos, `${anterior}${s}.webp`), { force: true })));
     }
-    res.json(producto(p.id));
+    res.json(visible(req, producto(p.id)));
   });
 
   // ---------- movimientos ----------
@@ -218,33 +275,38 @@ export function crearApp({ db, dirDatos, seguro = true, proxy = false, moneda = 
     const b = req.body ?? {};
     const id = uuid(b.uuid);
     if (!['entrada', 'venta', 'perdida'].includes(b.tipo)) throw new ErrorUsuario('Solicitud inválida.');
+    if (!req.puede({ entrada: 'entradas.crear', venta: 'ventas.crear', perdida: 'perdidas.crear' }[b.tipo])) {
+      throw new ErrorUsuario('Tu rol no tiene permiso para esto.', 403);
+    }
     const cantidad = entero(b.cantidad, 1, MAX_CANTIDAD, 'La cantidad debe ser 1 o más.');
-    const monto = b.tipo === 'perdida' ? 0 : dinero(b.monto, 'el precio');
+    // Quien no ve costos anota la entrada al costo que ya tenía el producto.
+    const sinCosto = b.tipo === 'entrada' && !req.puede('costos.ver');
+    const monto = b.tipo === 'perdida' || sinCosto ? 0 : dinero(b.monto, 'el precio');
     const r = db.transaction(() => {
       // Si el celular reintenta por mala señal, no se anota dos veces.
       const previo = db.prepare('SELECT id, producto_id FROM movimientos WHERE uuid = ?').get(id);
       if (previo) return { id: previo.id, producto: leer.get(previo.producto_id) };
       const p = producto(b.producto_id);
-      const mov = mover({ uuid: id, p, usuario_id: req.usuario.id, tipo: b.tipo, cantidad, monto });
+      const mov = mover({ uuid: id, p, usuario_id: req.usuario.id, tipo: b.tipo, cantidad, monto: sinCosto ? p.costo : monto });
       return { id: mov, producto: producto(p.id) };
     })();
-    res.status(201).json(r);
+    res.status(201).json({ ...r, producto: visible(req, r.producto) });
   });
 
   api.get('/movimientos', (req, res) => {
     const antes = Number(req.query.antes) || Number.MAX_SAFE_INTEGER;
-    const solo = req.usuario.rol === 'dueño' ? null : req.usuario.id; // cada empleado ve lo suyo
+    const solo = req.puede('movimientos.todos') ? null : req.usuario.id;
     res.json(db.prepare(`
       SELECT m.id, m.tipo, m.cantidad, m.precio, m.costo, m.creado_en, m.anulado_en,
              p.nombre, p.foto, u.nombre AS usuario
       FROM movimientos m JOIN productos p ON p.id = m.producto_id LEFT JOIN usuarios u ON u.id = m.usuario_id
-      WHERE m.id < ? AND (? IS NULL OR m.usuario_id = ?) ORDER BY m.id DESC LIMIT 50`).all(antes, solo, solo));
+      WHERE m.id < ? AND (? IS NULL OR m.usuario_id = ?) ORDER BY m.id DESC LIMIT 50`).all(antes, solo, solo).map((m) => visible(req, m)));
   });
 
-  api.post('/movimientos/:id/anular', (req, res) => {
+  api.post('/movimientos/:id/anular', auth.requiere('movimientos.anular'), (req, res) => {
     db.transaction(() => {
       const m = db.prepare('SELECT * FROM movimientos WHERE id = ?').get(Number(req.params.id) || 0);
-      if (!m || (req.usuario.rol !== 'dueño' && m.usuario_id !== req.usuario.id)) throw new ErrorUsuario('Ese movimiento no existe.', 404);
+      if (!m || (!req.puede('movimientos.todos') && m.usuario_id !== req.usuario.id)) throw new ErrorUsuario('Ese movimiento no existe.', 404);
       if (m.anulado_en) return;
       const p = db.prepare('SELECT * FROM productos WHERE id = ?').get(m.producto_id);
       let { stock, costo } = p;
@@ -266,7 +328,7 @@ export function crearApp({ db, dirDatos, seguro = true, proxy = false, moneda = 
   });
 
   // ---------- ganancias ----------
-  api.get('/resumen', auth.soloDueno, (req, res) => {
+  api.get('/resumen', auth.requiere('ganancias.ver'), (req, res) => {
     const desde = Number(req.query.desde) || 0; // lo calcula el celular, con su hora local
     const periodo = db.prepare(`
       SELECT COALESCE(SUM(CASE WHEN tipo = 'venta' THEN cantidad * precio END), 0) AS ventas,

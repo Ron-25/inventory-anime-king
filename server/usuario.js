@@ -23,7 +23,7 @@ if (clave.length < 10 || clave.length > 200) {
 const db = abrirDb(process.env.DIR_DATOS ?? './datos');
 const hash = await cifrarClave(clave);
 db.transaction(() => {
-  db.prepare('INSERT INTO usuarios (nombre, clave, rol) VALUES (?, ?, \'dueño\') ON CONFLICT(nombre) DO UPDATE SET clave = excluded.clave, rol = excluded.rol, activo = 1').run(nombre, hash);
+  db.prepare('INSERT INTO usuarios (nombre, clave, rol_id) VALUES (?, ?, (SELECT id FROM roles WHERE dueno = 1)) ON CONFLICT(nombre) DO UPDATE SET clave = excluded.clave, rol_id = excluded.rol_id, activo = 1').run(nombre, hash);
   db.prepare('DELETE FROM sesiones WHERE usuario_id = (SELECT id FROM usuarios WHERE nombre = ?)').run(nombre);
 })();
 db.close();

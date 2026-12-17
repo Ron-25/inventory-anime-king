@@ -36,8 +36,13 @@ Para actualizar: `git pull && docker compose up -d --build`. Los datos quedan en
 
 ## Usuarios
 
-- **Dueño**: ve todo. Se crea por consola con el comando de arriba; repetirlo cambia la contraseña y cierra sus sesiones.
-- **Empleado**: agrega y edita productos (costo incluido) y anota ventas, entradas y pérdidas. Solo ve y anula sus propios movimientos. No ve ganancias ni elimina productos. Se crea desde la app, en Ganancias, sección "Tu equipo".
+El primer dueño se crea por consola con el comando de arriba; repetirlo cambia su contraseña y cierra sus sesiones.
+Lo demás se maneja en la app, en **Equipo** (solo lo ve el dueño):
+
+- **Usuarios**: crear, cambiar rol o contraseña, quitar acceso.
+- **Roles y permisos**: crear roles y elegir qué puede hacer cada uno. El servidor revisa cada permiso y los cambios aplican al momento.
+
+El rol Dueño puede todo y no se puede modificar. La lista de permisos está en `server/permisos.js`.
 
 ## Respaldos
 

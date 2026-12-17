@@ -29,7 +29,7 @@ const ver = async (id) => (await pedir('GET', '/api/productos')).datos.find((p) 
 before(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-'));
   db = abrirDb(dir);
-  db.prepare('INSERT INTO usuarios (nombre, clave, rol) VALUES (?, ?, ?)').run('ron', await cifrarClave('clave-de-prueba'), 'dueño');
+  db.prepare('INSERT INTO usuarios (nombre, clave, rol_id) VALUES (?, ?, 1)').run('ron', await cifrarClave('clave-de-prueba'));
   servidor = crearApp({ db, dirDatos: dir, seguro: false }).listen(0);
   await new Promise((r) => servidor.once('listening', r));
   base = `http://127.0.0.1:${servidor.address().port}`;
@@ -119,17 +119,18 @@ test('el empleado trabaja, pero no ve ganancias ni toca lo ajeno', async () => {
     cookie = r.headers.get('set-cookie')?.split(';')[0];
     return r;
   };
-  assert.equal((await pedir('POST', '/api/equipo', { nombre: 'ana', clave: 'corta' })).estado, 400);
-  assert.equal((await pedir('POST', '/api/equipo', { nombre: 'ana', clave: 'ana-de-prueba' })).estado, 201);
-  assert.equal((await pedir('POST', '/api/equipo', { nombre: 'Ana', clave: 'ana-de-prueba' })).estado, 409);
-  assert.equal((await pedir('POST', '/api/equipo', { nombre: 'ron', clave: 'ana-de-prueba' })).estado, 409);
+  const nuevo = (nombre, clave) => pedir('POST', '/api/usuarios', { nombre, clave, rol_id: 2 });
+  assert.equal((await nuevo('ana', 'corta')).estado, 400);
+  assert.equal((await nuevo('ana', 'ana-de-prueba')).estado, 201);
+  assert.equal((await nuevo('Ana', 'ana-de-prueba')).estado, 409);
+  assert.equal((await nuevo('ron', 'ana-de-prueba')).estado, 409);
   const ajeno = await mover((await crear()).id, 'venta', 1, 2500);
 
-  assert.equal((await entrar()).datos.rol, 'empleado');
+  assert.equal((await entrar()).datos.rol, 'Empleado');
   const p = await crear({ nombre: 'De Ana' });
   const v = await mover(p.id, 'venta', 1, 2500);
   assert.equal(v.estado, 201);
-  for (const [m, r] of [['GET', '/api/resumen'], ['GET', '/api/equipo'], ['POST', '/api/equipo'], ['DELETE', `/api/productos/${p.id}`]]) {
+  for (const [m, r] of [['GET', '/api/resumen'], ['GET', '/api/usuarios'], ['POST', '/api/usuarios'], ['GET', '/api/roles'], ['PUT', '/api/roles/2'], ['DELETE', `/api/productos/${p.id}`]]) {
     assert.equal((await pedir(m, r)).estado, 403, r);
   }
   assert.equal((await pedir('POST', `/api/movimientos/${ajeno.datos.id}/anular`)).estado, 404);
@@ -138,12 +139,88 @@ test('el empleado trabaja, pero no ve ganancias ni toca lo ajeno', async () => {
 
   const deAna = cookie;
   cookie = dueno;
-  const { id } = (await pedir('GET', '/api/equipo')).datos[0];
-  await pedir('DELETE', `/api/equipo/${id}`);
+  const { id } = (await pedir('GET', '/api/usuarios')).datos.find((x) => x.nombre === 'ana');
+  await pedir('DELETE', `/api/usuarios/${id}`);
   cookie = deAna;
   assert.equal((await pedir('GET', '/api/productos')).estado, 401);
   assert.equal((await entrar()).estado, 401);
   cookie = dueno;
+});
+
+test('cada permiso abre solo lo suyo y los cambios aplican de inmediato', async () => {
+  const dueno = cookie;
+  const como = async (c, f) => { cookie = c; try { return await f(); } finally { cookie = dueno; } };
+  assert.equal((await pedir('POST', '/api/roles', { nombre: 'Caja', permisos: ['inventado'] })).estado, 400);
+  assert.equal((await pedir('POST', '/api/roles', { nombre: 'Caja', permisos: [] })).estado, 201);
+  assert.equal((await pedir('POST', '/api/roles', { nombre: 'caja', permisos: [] })).estado, 409);
+  const roles = async () => (await pedir('GET', '/api/roles')).datos.roles;
+  const caja = (await roles()).find((r) => r.nombre === 'Caja');
+  await pedir('POST', '/api/usuarios', { nombre: 'leo', clave: 'leo-de-prueba', rol_id: caja.id });
+  const leo = (await pedir('POST', '/api/entrar', { usuario: 'leo', clave: 'leo-de-prueba' }, { cookie: '' })).headers.get('set-cookie').split(';')[0];
+  const dar = (...permisos) => pedir('PUT', `/api/roles/${caja.id}`, { nombre: 'Caja', permisos });
+  const p = await crear();
+  const png = await sharp({ create: { width: 9, height: 9, channels: 3, background: 'red' } }).png().toBuffer();
+
+  const acciones = {
+    'ventas.crear': () => mover(p.id, 'venta', 1, 2500),
+    'entradas.crear': () => mover(p.id, 'entrada', 1, 99900),
+    'perdidas.crear': () => mover(p.id, 'perdida', 1),
+    'productos.crear': () => pedir('POST', '/api/productos', { uuid: u(), nombre: 'De Leo', costo: 1, precio: 2, cantidad: 1 }),
+    'productos.editar': () => pedir('PUT', `/api/productos/${p.id}`, { nombre: 'Figura', costo: 5, precio: 2500 }),
+    'ganancias.ver': () => pedir('GET', '/api/resumen'),
+    'movimientos.anular': () => pedir('POST', '/api/movimientos/999999/anular'),
+    'productos.eliminar': () => pedir('DELETE', '/api/productos/999999'),
+  };
+  for (const permiso of Object.keys(acciones)) {
+    await dar(permiso);
+    for (const [otro, accion] of Object.entries(acciones)) {
+      const incluido = permiso === 'productos.eliminar' && otro === 'productos.editar';
+      const { estado } = await como(leo, accion);
+      assert.equal(estado !== 403, otro === permiso || incluido, `${otro} con ${permiso}: ${estado}`);
+    }
+  }
+  // Sin ver costos: no los recibe y tampoco puede cambiarlos.
+  assert.equal((await ver(p.id)).costo, 1000);
+  await dar('ventas.crear', 'entradas.crear', 'movimientos.todos');
+  await como(leo, async () => {
+    assert.equal((await ver(p.id)).costo, null);
+    assert.equal((await mover(p.id, 'entrada', 1, 5)).datos.producto.costo, null);
+    assert.ok((await pedir('GET', '/api/movimientos')).datos.every((m) => m.costo === null));
+    assert.equal((await pedir('PUT', `/api/productos/${p.id}/foto`, png)).estado, 403);
+  });
+
+  // Protecciones del dueño y de los roles en uso.
+  const yo = (await pedir('GET', '/api/yo')).datos;
+  assert.equal((await pedir('PUT', '/api/roles/1', { nombre: 'x', permisos: [] })).estado, 409);
+  assert.equal((await pedir('DELETE', `/api/roles/${caja.id}`)).estado, 409);
+  assert.equal((await pedir('PUT', `/api/usuarios/${yo.id}`, { rol_id: 2 })).estado, 409);
+  assert.equal((await pedir('DELETE', `/api/usuarios/${yo.id}`)).estado, 409);
+  const { id } = (await pedir('GET', '/api/usuarios')).datos.find((x) => x.nombre === 'leo');
+  assert.equal((await pedir('PUT', `/api/usuarios/${id}`, { rol_id: 2 })).estado, 200);
+  assert.equal((await como(leo, () => pedir('GET', '/api/yo'))).datos.rol, 'Empleado');
+  assert.equal((await pedir('DELETE', `/api/roles/${caja.id}`)).estado, 200);
+});
+
+test('una base de la versión anterior se convierte sin perder usuarios, sesiones ni historial', () => {
+  const vieja = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-'));
+  const d = abrirDb(vieja);
+  d.pragma('foreign_keys = OFF');
+  d.exec(`DROP TABLE usuarios; DROP TABLE roles; PRAGMA user_version = 0;
+    CREATE TABLE usuarios (id INTEGER PRIMARY KEY, nombre TEXT NOT NULL UNIQUE COLLATE NOCASE, clave TEXT NOT NULL,
+      rol TEXT NOT NULL CHECK (rol IN ('dueño', 'empleado')), activo INTEGER NOT NULL DEFAULT 1) STRICT;
+    INSERT INTO usuarios VALUES (4, 'ron', 'x:y', 'dueño', 1), (7, 'ana', 'z:w', 'empleado', 0);
+    INSERT INTO sesiones VALUES ('t', 4, 99);
+    INSERT INTO productos (id, uuid, nombre, costo, precio, stock, creado_en) VALUES (1, 'a', 'P', 1, 2, 3, 4);
+    INSERT INTO movimientos VALUES (1, 'b', 1, 7, 'venta', 1, 2, 1, 1, 1, 5, NULL);`);
+  d.close();
+  const n = abrirDb(vieja);
+  assert.deepEqual(n.prepare('SELECT id, nombre, clave, rol_id, activo FROM usuarios ORDER BY id').raw().all(), [[4, 'ron', 'x:y', 1, 1], [7, 'ana', 'z:w', 2, 0]]);
+  assert.equal(n.prepare('SELECT usuario_id FROM movimientos').pluck().get(), 7);
+  assert.equal(n.prepare('SELECT usuario_id FROM sesiones').pluck().get(), 4);
+  assert.deepEqual(n.pragma('foreign_key_check'), []);
+  assert.equal(fs.readdirSync(path.join(vieja, 'respaldos')).length, 1);
+  n.close();
+  fs.rmSync(vieja, { recursive: true });
 });
 
 test('eliminar conserva el historial; salir cierra la sesión', async () => {

@@ -2,8 +2,9 @@ const raiz = document.getElementById('app');
 const aviso = document.getElementById('aviso');
 let config = { moneda: 'USD', decimales: 2 };
 let productos = [];
-let yo = { nombre: '', rol: 'empleado' };
-const esDueno = () => yo.rol === 'dueño';
+let yo = { nombre: '', rol: '', dueno: false, permisos: [] };
+// Solo decide qué se muestra; el servidor revisa cada permiso por su cuenta.
+const puede = (permiso) => yo.permisos.includes(permiso);
 let vista = 'inventario';
 let busqueda = '';
 let periodo = 'hoy';
@@ -39,6 +40,7 @@ const ICONOS = {
   nuevo: 'M12 5v14M5 12h14',
   movimientos: 'M7 4v16M3 8l4-4 4 4M17 20V4M13 16l4 4 4-4',
   ganancias: 'M3 17l6-6 4 4 8-9M15 6h6v6',
+  equipo: 'M9 11a3.5 3.5 0 100-7 3.5 3.5 0 000 7zM2.5 20a6.5 6.5 0 0113 0M16 4.3a3.5 3.5 0 010 6.4M18.5 14.6a6.5 6.5 0 013 5.4',
 };
 
 function plata(centavos) {
@@ -74,8 +76,20 @@ async function api(metodo, ruta, cuerpo) {
   }
   const datos = await r.json().catch(() => ({}));
   if (r.status === 401 && ruta !== '/entrar') { pantallaEntrar(); }
+  if (r.status === 403) revisarPermisos();
   if (!r.ok) throw new Error(datos.error ?? 'Algo falló. Prueba otra vez.');
   return datos;
+}
+
+// Si el dueño cambió el rol mientras la app estaba abierta, la pantalla se acomoda sola.
+async function revisarPermisos() {
+  try {
+    const nuevo = await api('GET', '/yo');
+    if (JSON.stringify(nuevo) === JSON.stringify(yo)) return;
+    yo = nuevo;
+    document.querySelectorAll('dialog').forEach((d) => d.close());
+    await abrir({ ganancias: puede('ganancias.ver'), equipo: yo.dueno }[vista] === false ? 'inventario' : vista);
+  } catch { /* se intenta de nuevo la próxima vez */ }
 }
 
 let relojAviso;
@@ -100,7 +114,7 @@ const imagen = (foto, chica = true) => foto
 function hoja(titulo, ...contenido) {
   const d = h('dialog', { 'aria-label': titulo, onclose: () => d.remove(), onclick: (e) => { if (e.target === d) d.close(); } },
     h('div', { class: 'cabeza' }, h('h2', {}, titulo), h('button', { class: 'cerrar', type: 'button', 'aria-label': 'Cerrar', onclick: () => d.close() }, '×')),
-    ...contenido);
+    ...contenido.filter(Boolean));
   document.body.append(d);
   d.showModal();
   return d;
@@ -135,12 +149,12 @@ async function abrir(cual) {
   const nav = h('nav', { class: 'nav', 'aria-label': 'Secciones' },
     h('img', { src: '/logo.webp', width: 554, height: 140, alt: '' }),
     tab('inventario', 'Inventario'),
-    h('button', { class: 'nuevo', onclick: nuevoProducto }, icono(ICONOS.nuevo), 'Nuevo'),
-    tab('movimientos', 'Movimientos'), esDueno() && tab('ganancias', 'Ganancias'));
+    puede('productos.crear') && h('button', { class: 'nuevo', onclick: nuevoProducto }, icono(ICONOS.nuevo), 'Nuevo'),
+    tab('movimientos', 'Movimientos'), puede('ganancias.ver') && tab('ganancias', 'Ganancias'), yo.dueno && tab('equipo', 'Equipo'));
   raiz.replaceChildren(main, nav);
   scrollTo(0, 0);
   try {
-    const contenido = await { inventario: verInventario, movimientos: verMovimientos, ganancias: verGanancias }[cual]();
+    const contenido = await { inventario: verInventario, movimientos: verMovimientos, ganancias: verGanancias, equipo: verEquipo }[cual]();
     if (mio === turno && main.isConnected) main.append(...contenido);
   } catch (e) {
     if (mio === turno && main.isConnected) {
@@ -175,7 +189,7 @@ async function verInventario() {
     if (!productos.length) {
       return caja.replaceChildren(h('div', { class: 'vacio tarjeta' }, h('h1', {}, 'Agrega tu primer producto'),
         h('p', {}, 'Ponle foto, lo que te costó y a cuánto lo vendes.'),
-        h('button', { class: 'boton', onclick: nuevoProducto }, 'Agregar producto')));
+        puede('productos.crear') && h('button', { class: 'boton', onclick: nuevoProducto }, 'Agregar producto')));
     }
     const unidades = productos.reduce((n, p) => n + p.stock, 0);
     cuantos.textContent = `${productos.length} ${productos.length === 1 ? 'producto' : 'productos'}, ${unidades} ${unidades === 1 ? 'unidad' : 'unidades'}`;
@@ -200,14 +214,14 @@ const FILTROS = {
 };
 
 // En el celular cada fila muestra lo esencial; en computadora se abren las columnas.
-const listado = (lista) => h('div', { class: `tarjeta tabla ${esDueno() ? 'con-ganancia' : ''}` },
+const listado = (lista) => h('div', { class: `tarjeta tabla ${puede('ganancias.ver') ? 'con-ganancia' : puede('costos.ver') ? 'con-costo' : ''}` },
   h('div', { class: 'renglon columnas-titulo', 'aria-hidden': 'true' }, h('span'), h('span', {}, 'Producto'),
-    h('span', { class: 'ancho' }, 'Costó'), esDueno() && h('span', { class: 'ancho' }, 'Ganas'), h('span', { class: 'num' }, 'Precio')),
+    puede('costos.ver') && h('span', { class: 'ancho' }, 'Costó'), puede('ganancias.ver') && h('span', { class: 'ancho' }, 'Ganas'), h('span', { class: 'num' }, 'Precio')),
   h('ul', {}, lista.map((p) => h('li', {}, h('button', { class: `renglon ${p.stock ? '' : 'agotado'}`, onclick: () => hojaProducto(p) },
     h('span', { class: 'mini' }, imagen(p.foto)),
     h('span', { class: 'que' }, h('strong', {}, p.nombre), h('span', { class: `chapa ${p.stock === 0 ? 'perdida' : p.stock <= 2 ? 'pocos' : ''}` }, existencias(p.stock))),
-    h('span', { class: 'ancho suave' }, h('span', { class: 'oculto' }, 'Costó '), plata(p.costo)),
-    esDueno() && h('span', { class: `ancho ${p.precio >= p.costo ? 'gana' : 'pierde'}` }, h('span', { class: 'oculto' }, 'Ganas '), plata(p.precio - p.costo)),
+    puede('costos.ver') && h('span', { class: 'ancho suave' }, h('span', { class: 'oculto' }, 'Costó '), plata(p.costo)),
+    puede('ganancias.ver') && h('span', { class: `ancho ${p.precio >= p.costo ? 'gana' : 'pierde'}` }, h('span', { class: 'oculto' }, 'Ganas '), plata(p.precio - p.costo)),
     h('span', { class: 'num' }, h('span', { class: 'oculto' }, 'Se vende a '), plata(p.precio)))))));
 
 const existencias = (n) => (n === 0 ? 'Agotado' : n <= 2 ? `Solo ${n === 1 ? 'queda 1' : `quedan ${n}`}` : `${n} disponibles`);
@@ -218,7 +232,9 @@ const ficha = (p) => h('li', {}, h('button', { class: `ficha ${p.stock ? '' : 'a
   h('small', { class: p.stock <= 2 ? 'pierde' : 'suave' }, existencias(p.stock))));
 
 function hojaProducto(p) {
-  let tipo = p.stock ? 'venta' : 'entrada';
+  const TIPOS = Object.fromEntries(Object.entries({ venta: ['Vender', 'ventas.crear'], entrada: ['Entrada', 'entradas.crear'], perdida: ['Pérdida', 'perdidas.crear'] })
+    .filter(([, [, permiso]]) => puede(permiso)).map(([t, [texto]]) => [t, texto]));
+  let tipo = !p.stock && TIPOS.entrada ? 'entrada' : Object.keys(TIPOS)[0];
   let id = uuid();
   const error = h('p', { class: 'error', role: 'alert' });
   const cant = h('input', { inputmode: 'numeric', value: '1', 'aria-label': 'Cantidad', autocomplete: 'off', oninput: () => cambio(), onfocus: () => cant.select() });
@@ -230,14 +246,14 @@ function hojaProducto(p) {
   const n = () => (/^\d{1,6}$/.test(cant.value.trim()) ? Number(cant.value) : 0);
   const sumar = (d) => { cant.value = Math.max(1, n() + d); cambio(); };
 
-  const TIPOS = { venta: 'Vender', entrada: 'Entrada', perdida: 'Pérdida' };
   const botones = Object.entries(TIPOS).map(([t, texto]) => h('button', { type: 'button', onclick: () => elegir(t) }, texto));
   function elegir(t) {
     tipo = t;
     botones.forEach((b, i) => b.setAttribute('aria-pressed', Object.keys(TIPOS)[i] === t));
-    monto.value = aTexto(t === 'venta' ? p.precio : p.costo);
+    const pideMonto = t === 'venta' || (t === 'entrada' && puede('costos.ver'));
+    monto.value = pideMonto ? aTexto(t === 'venta' ? p.precio : p.costo) : '';
     etiquetaMonto.textContent = t === 'venta' ? 'Precio por unidad' : 'Costo por unidad';
-    campoMonto.hidden = t === 'perdida';
+    campoMonto.hidden = !pideMonto;
     boton.className = `boton ${t}`;
     cambio();
   }
@@ -247,26 +263,26 @@ function hojaProducto(p) {
     const c = n(), m = aCentavos(monto.value);
     const total = c && m !== null ? plata(c * m) : '';
     boton.textContent = { venta: `Vender ${c || ''} por ${total}`, entrada: `Agregar ${c || ''} al inventario`, perdida: `Descontar ${c || ''}` }[tipo];
-    boton.disabled = !c || (tipo !== 'perdida' && m === null);
+    boton.disabled = !c || (!campoMonto.hidden && m === null);
     resumen.className = 'suave';
     if (tipo !== 'entrada' && c > p.stock) {
       resumen.textContent = p.stock ? `Solo hay ${p.stock}.` : 'Está agotado. Anota una entrada primero.';
       boton.disabled = true;
     } else if (tipo === 'venta') {
-      if (!esDueno()) { resumen.textContent = ''; return; }
+      if (!puede('ganancias.ver')) { resumen.textContent = ''; return; }
       const g = c * ((m ?? 0) - p.costo);
       resumen.textContent = m === null ? '' : g >= 0 ? `Ganas ${plata(g)}` : `Pierdes ${plata(-g)} con este precio`;
       resumen.className = g >= 0 ? 'gana' : 'pierde';
-    } else if (tipo === 'entrada') resumen.textContent = total && `Gastas ${total}. Quedarán ${p.stock + c}.`;
-    else resumen.textContent = `Para lo dañado, perdido o regalado.${esDueno() ? ` Resta ${plata(c * p.costo)} de tu ganancia.` : ''}`;
+    } else if (tipo === 'entrada') resumen.textContent = c ? `${total && `Gastas ${total}. `}Quedarán ${p.stock + c}.` : '';
+    else resumen.textContent = `Para lo dañado, perdido o regalado.${puede('ganancias.ver') ? ` Resta ${plata(c * p.costo)} de tu ganancia.` : ''}`;
   }
 
   const fila = (a, b, clase) => h('div', { class: 'fila' }, h('dt', { class: 'suave' }, a), h('dd', { class: clase }, b));
   const d = hoja(p.nombre,
     h('div', { class: 'detalle' }, h('div', { class: 'foto' }, imagen(p.foto, false)),
-      h('dl', {}, fila('Hay', String(p.stock)), fila('Costó', plata(p.costo)), fila('Se vende', plata(p.precio)),
-        esDueno() && fila('Ganas', plata(p.precio - p.costo), p.precio >= p.costo ? 'gana' : 'pierde'))),
-    h('form', { onsubmit: (e) => {
+      h('dl', {}, fila('Hay', String(p.stock)), puede('costos.ver') && fila('Costó', plata(p.costo)), fila('Se vende', plata(p.precio)),
+        puede('ganancias.ver') && fila('Ganas', plata(p.precio - p.costo), p.precio >= p.costo ? 'gana' : 'pierde'))),
+    tipo && h('form', { onsubmit: (e) => {
       e.preventDefault();
       enviar(boton, error, async () => {
         const c = n();
@@ -274,19 +290,20 @@ function hojaProducto(p) {
         d.close();
         sello({ venta: '¡Vendido!', entrada: '¡Adentro!', perdida: 'Anotado' }[tipo]);
         avisar({ venta: `Vendido: ${c} ${p.nombre}`, entrada: `Agregado: ${c} ${p.nombre}`, perdida: `Descontado: ${c} ${p.nombre}` }[tipo],
-          { texto: 'Deshacer', hacer: () => anular(r.id) });
+          puede('movimientos.anular') && { texto: 'Deshacer', hacer: () => anular(r.id) });
         refrescar().catch((x) => avisar(x.message));
       });
     } },
-      h('div', { class: 'opciones', role: 'group', 'aria-label': 'Qué quieres anotar' }, botones),
+      h('div', { class: 'opciones', role: 'group', 'aria-label': 'Qué quieres anotar', hidden: botones.length < 2 }, botones),
       h('div', { class: 'dos' },
         h('div', { class: 'campo' }, 'Cantidad', h('div', { class: 'pasos' },
           h('button', { type: 'button', 'aria-label': 'Quitar uno', onclick: () => sumar(-1) }, '−'), cant,
           h('button', { type: 'button', 'aria-label': 'Sumar uno', onclick: () => sumar(1) }, '+'))),
         campoMonto),
       resumen, error, boton),
-    h('div', { class: 'pie' },
+    puede('productos.editar') && h('div', { class: 'pie' },
       h('button', { class: 'enlace', onclick: () => { d.close(); formProducto(p); } }, 'Editar producto')));
+  if (!tipo) return;
   elegir(tipo);
   boton.focus({ preventScroll: true });
 }
@@ -330,20 +347,21 @@ function formProducto(p) {
   } });
   const nombre = h('input', { required: true, maxlength: 120, value: p.nombre, autocomplete: 'off' });
   const dinero = (v) => h('input', { required: true, inputmode: 'decimal', autocomplete: 'off', placeholder: '0.00', value: v, oninput: () => margen() });
-  const costo = dinero(aTexto(p.costo));
+  const conCosto = puede('costos.ver');
+  const costo = dinero(conCosto ? aTexto(p.costo) : '0');
   const precio = dinero(aTexto(p.precio));
   const gana = h('p');
   const boton = h('button', { class: 'boton' }, 'Guardar cambios');
   function margen() {
     const c = aCentavos(costo.value), v = aCentavos(precio.value);
-    const ok = esDueno() && c !== null && v !== null;
+    const ok = puede('ganancias.ver') && c !== null && v !== null;
     gana.hidden = !ok;
     gana.className = v >= c ? 'gana' : 'pierde';
     gana.textContent = ok ? (v >= c ? `Ganas ${plata(v - c)} en cada uno` : `Pierdes ${plata(c - v)} en cada uno`) : '';
   }
   margen();
 
-  const borrar = esDueno() && h('button', { class: 'enlace pierde', type: 'button', onclick: () => {
+  const borrar = puede('productos.eliminar') && h('button', { class: 'enlace pierde', type: 'button', onclick: () => {
     if (!borrar.dataset.seguro) {
       borrar.dataset.seguro = '1';
       borrar.textContent = 'Toca otra vez para eliminar';
@@ -376,7 +394,7 @@ function formProducto(p) {
     } },
       h('label', { class: 'subir' }, marco, textoFoto, entradaFoto),
       h('label', {}, 'Nombre', nombre),
-      h('div', { class: 'dos' }, h('label', {}, 'Me costó', costo), h('label', {}, 'Lo vendo a', precio)),
+      h('div', { class: conCosto && 'dos' }, conCosto && h('label', {}, 'Me costó', costo), h('label', {}, 'Lo vendo a', precio)),
       gana,
       error, boton),
     borrar && h('div', { class: 'pie' }, borrar));
@@ -565,7 +583,7 @@ function nuevoProducto() {
 async function verMovimientos() {
   const primeros = await api('GET', '/movimientos');
   const titulo = h('h1', {}, 'Movimientos');
-  if (!primeros.length) return [titulo, h('div', { class: 'vacio tarjeta' }, h('p', {}, 'Aquí verás cada venta y cada entrada. Toca un producto del inventario para anotar la primera.')), !esDueno() && pieSesion()].filter(Boolean);
+  if (!primeros.length) return [titulo, h('div', { class: 'vacio tarjeta' }, h('p', {}, 'Aquí verás cada venta y cada entrada. Toca un producto del inventario para anotar la primera.')), !yo.dueno && pieSesion()].filter(Boolean);
   const caja = h('div', { class: 'dia-caja' });
   const mas = h('button', { class: 'boton', onclick: () => enviar(mas, error, async () => agregar(await api('GET', `/movimientos?antes=${ultimo}`))) }, 'Ver más');
   const error = h('p', { class: 'error', role: 'alert' });
@@ -579,15 +597,15 @@ async function verMovimientos() {
         dia = deDia;
         caja.append(h('section', { class: 'tarjeta' }, h('h2', {}, f.toDateString() === new Date().toDateString() ? 'Hoy' : deDia[0].toUpperCase() + deDia.slice(1)), (ul = h('ul', { class: 'lista' }))));
       }
-      const monto = m.cantidad * (m.tipo === 'venta' ? m.precio : m.costo);
+      const unidad = m.tipo === 'venta' ? m.precio : m.costo; // sin permiso de costos llega vacío
       ul.append(h('li', { class: m.anulado_en && 'anulado' },
         h('div', { class: 'mini' }, imagen(m.foto)),
         h('div', {}, h('strong', {}, m.nombre),
           h('span', { class: `chapa ${m.tipo}` }, `${NOMBRES[m.tipo]} de ${m.cantidad}`),
-          h('small', { class: 'suave' }, `${f.toLocaleTimeString('es', { hour: 'numeric', minute: '2-digit' })}${esDueno() && m.usuario ? `, ${m.usuario}` : ''}`)),
+          h('small', { class: 'suave' }, `${f.toLocaleTimeString('es', { hour: 'numeric', minute: '2-digit' })}${puede('movimientos.todos') && m.usuario ? `, ${m.usuario}` : ''}`)),
         h('div', { class: 'der' },
-          h('span', { class: `monto ${m.tipo === 'venta' ? 'gana' : m.tipo === 'perdida' ? 'pierde' : ''}` }, `${m.tipo === 'venta' ? '+' : '−'}${plata(monto)}`),
-          m.anulado_en ? h('small', { class: 'suave' }, ' Anulado') : h('button', { class: 'enlace', 'aria-label': `Anular ${NOMBRES[m.tipo]} de ${m.nombre}`, onclick: (e) => {
+          h('span', { class: `monto ${m.tipo === 'venta' ? 'gana' : m.tipo === 'perdida' ? 'pierde' : ''}` }, unidad === null ? '' : `${m.tipo === 'venta' ? '+' : '−'}${plata(m.cantidad * unidad)}`),
+          m.anulado_en ? h('small', { class: 'suave' }, ' Anulado') : puede('movimientos.anular') && h('button', { class: 'enlace', 'aria-label': `Anular ${NOMBRES[m.tipo]} de ${m.nombre}`, onclick: (e) => {
             const b = e.currentTarget;
             if (b.dataset.seguro) return anular(m.id);
             b.dataset.seguro = '1';
@@ -598,7 +616,7 @@ async function verMovimientos() {
     mas.hidden = lista.length < 50;
   }
   agregar(primeros);
-  return [titulo, caja, error, mas, !esDueno() && pieSesion()].filter(Boolean);
+  return [titulo, caja, error, mas, !yo.dueno && pieSesion()].filter(Boolean);
 }
 
 // ---------- ganancias ----------
@@ -650,8 +668,7 @@ function graficaVentas(dias, fechas) {
 async function verGanancias() {
   // Siete días y el fin de hoy, a medianoche local aunque haya cambio de hora.
   const marcas = Array.from({ length: 8 }, (_, i) => { const f = new Date(); f.setHours(0, 0, 0, 0); f.setDate(f.getDate() - 6 + i); return f; });
-  const [r, equipo] = await Promise.all([
-    api('GET', `/resumen?desde=${inicioDe(periodo)}&dias=${marcas.map(Number).join(',')}`), api('GET', '/equipo')]);
+  const r = await api('GET', `/resumen?desde=${inicioDe(periodo)}&dias=${marcas.map(Number).join(',')}`);
   const { periodo: t, inventario: inv, dias } = r;
   const cuando = { hoy: 'hoy', semana: 'esta semana', mes: 'este mes', todo: 'en total' }[periodo];
   const menos = (c) => `${c ? '−' : ''}${plata(c)}`;
@@ -693,55 +710,130 @@ async function verGanancias() {
           h('div', { class: 'fila p1' }, h('dt', {}, 'Invertido'), h('dd', {}, plata(inv.costo))),
           h('div', { class: 'fila p2' }, h('dt', {}, posible < 0 ? 'Perderías' : 'Ganarías'), h('dd', {}, plata(Math.abs(posible)))),
           h('div', { class: 'fila' }, h('dt', {}, 'Unidades'), h('dd', {}, inv.unidades.toLocaleString('es-US')))))),
-    h('div', { class: 'pareja igual' },
-      h('section', { class: 'tarjeta' }, h('h2', {}, 'Lo que más te deja'),
+    h('section', { class: 'tarjeta' }, h('h2', {}, 'Lo que más te deja'),
         r.mejores.length
           ? h('ul', { class: 'lista' }, r.mejores.map((m) => h('li', {}, h('div', { class: 'mini' }, imagen(m.foto)),
             h('div', {}, h('strong', {}, m.nombre), h('small', { class: 'suave' }, `${m.unidades} ${m.unidades === 1 ? 'vendido' : 'vendidos'}`)),
             h('div', { class: 'der' }, m.ganancia < 0 ? menos(-m.ganancia) : plata(m.ganancia)))))
           : h('p', { class: 'suave' }, 'Cuando vendas algo, aquí verás qué productos te dejan más.')),
-      verEquipo(equipo)),
-    pieSesion(),
   ];
 }
 
 const pieSesion = () => h('div', { class: 'pie seccion' }, h('span', { class: 'suave' }, `Entraste como ${yo.nombre}`),
   h('button', { class: 'enlace', onclick: async () => { try { await api('POST', '/salir'); pantallaEntrar(); } catch (e) { avisar(e.message); } } }, 'Salir'));
 
-// ---------- equipo ----------
-const verEquipo = (equipo) => h('section', { class: 'tarjeta' }, h('h2', {}, 'Tu equipo'),
-  h('p', { class: 'suave' }, 'Agregan productos y anotan ventas. No ven las ganancias.'),
-  h('ul', { class: 'lista equipo' }, equipo.map((e) => h('li', {}, h('strong', {}, e.nombre),
-    h('button', { class: 'enlace', 'aria-label': `Cambiar acceso de ${e.nombre}`, onclick: () => hojaEmpleado(e) }, 'Cambiar')))),
-  h('button', { class: 'boton claro', onclick: () => hojaEmpleado() }, 'Agregar empleado'));
+// ---------- equipo: usuarios y roles ----------
+let parteEquipo = 'usuarios';
+async function verEquipo() {
+  const [usuarios, { catalogo, roles }] = await Promise.all([api('GET', '/usuarios'), api('GET', '/roles')]);
+  const caja = h('div', { class: 'dia-caja' });
+  const botones = Object.entries({ usuarios: 'Usuarios', roles: 'Roles y permisos' }).map(([id, texto]) =>
+    h('button', { type: 'button', onclick: () => { parteEquipo = id; pintar(); } }, texto));
+  const flecha = () => h('span', { class: 'flecha', 'aria-hidden': 'true' }, '›');
+  function pintar() {
+    botones.forEach((b, i) => b.setAttribute('aria-pressed', String(['usuarios', 'roles'][i] === parteEquipo)));
+    caja.replaceChildren(...(parteEquipo === 'usuarios' ? [
+      h('p', { class: 'suave' }, 'Cada persona entra con su nombre y su contraseña. Su rol decide qué puede hacer.'),
+      h('ul', { class: 'tarjeta filas' }, usuarios.map((u) => h('li', {}, h('button', { onclick: () => hojaUsuario(u, roles) },
+        h('span', { class: 'inicial', 'aria-hidden': 'true' }, u.nombre[0].toUpperCase()),
+        h('span', {}, h('strong', {}, u.nombre, u.id === yo.id && ' (tú)'), h('small', { class: 'suave' }, u.rol)), flecha())))),
+      h('button', { class: 'boton', onclick: () => hojaUsuario(null, roles) }, 'Crear usuario'),
+    ] : [
+      h('p', { class: 'suave' }, 'Crea un rol, por ejemplo Cajero, y elige qué puede hacer. Los cambios aplican al momento.'),
+      h('ul', { class: 'tarjeta filas' }, roles.map((r) => {
+        const gente = `${r.usuarios} ${r.usuarios === 1 ? 'usuario' : 'usuarios'}`;
+        const datos = [h('span', { class: 'inicial rol', 'aria-hidden': 'true' }, icono(r.dueno ? CORONA : 'M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6z')),
+          h('span', {}, h('strong', {}, r.nombre), h('small', { class: 'suave' }, r.dueno ? `Puede hacer todo, siempre. ${gente}` : `${r.permisos.length} de ${catalogo.length} permisos. ${gente}`))];
+        return h('li', {}, r.dueno ? h('div', { class: 'fijo' }, datos) : h('button', { onclick: () => hojaRol(r, catalogo) }, datos, flecha()));
+      })),
+      h('button', { class: 'boton', onclick: () => hojaRol(null, catalogo) }, 'Crear rol'),
+    ]));
+  }
+  pintar();
+  return [h('h1', {}, 'Equipo'), h('div', { class: 'opciones', role: 'group', 'aria-label': 'Sección' }, botones), caja, pieSesion()];
+}
 
-function hojaEmpleado(e) {
+// Botón que pide un segundo toque antes de hacer algo delicado.
+function delicado(texto, seguro, error, tarea) {
+  const b = h('button', { class: 'enlace pierde', type: 'button', onclick: () => {
+    if (b.dataset.seguro) return enviar(b, error, tarea);
+    b.dataset.seguro = '1';
+    b.textContent = seguro;
+  } }, texto);
+  return h('div', { class: 'pie' }, b);
+}
+
+function hojaUsuario(u, roles) {
+  const soyYo = u?.id === yo.id;
   const error = h('p', { class: 'error', role: 'alert' });
-  const boton = h('button', { class: 'boton' }, e ? 'Cambiar contraseña' : 'Agregar empleado');
+  const boton = h('button', { class: 'boton' }, u ? 'Guardar cambios' : 'Crear usuario');
   const nombre = h('input', { required: true, maxlength: 50, autocomplete: 'off', autocapitalize: 'none' });
-  const clave = h('input', { required: true, minlength: 10, maxlength: 200, autocomplete: 'new-password', autocapitalize: 'none', spellcheck: 'false' });
-  const quitar = e && h('button', { class: 'enlace pierde', onclick: () => {
-    if (!quitar.dataset.seguro) { quitar.dataset.seguro = '1'; quitar.textContent = 'Toca otra vez para quitar el acceso'; return; }
-    enviar(quitar, error, async () => { await api('DELETE', `/equipo/${e.id}`); d.close(); avisar(`${e.nombre} ya no puede entrar`); await abrir('ganancias'); });
-  } }, 'Quitar acceso');
-  const d = hoja(e ? e.nombre : 'Agregar empleado', h('form', { onsubmit: (ev) => {
-    ev.preventDefault();
+  const clave = h('input', { required: !u, minlength: 10, maxlength: 200, autocomplete: 'new-password', autocapitalize: 'none', spellcheck: 'false' });
+  const elegido = u?.rol_id ?? roles.find((r) => !r.dueno)?.id;
+  const rol = h('select', { required: true, disabled: soyYo }, roles.map((r) => h('option', { value: r.id, selected: r.id === elegido }, r.nombre)));
+  const d = hoja(u ? u.nombre : 'Crear usuario', h('form', { onsubmit: (e) => {
+    e.preventDefault();
     enviar(boton, error, async () => {
-      if (e) await api('PUT', `/equipo/${e.id}/clave`, { clave: clave.value });
-      else await api('POST', '/equipo', { nombre: nombre.value, clave: clave.value });
+      const datos = { nombre: nombre.value, clave: clave.value, rol_id: Number(rol.value) };
+      await (u ? api('PUT', `/usuarios/${u.id}`, datos) : api('POST', '/usuarios', datos));
       d.close();
-      avisar(e ? 'Contraseña cambiada' : `${nombre.value.trim()} ya puede entrar`);
-      if (!e) await abrir('ganancias');
+      if (soyYo && datos.clave) { pantallaEntrar(); return avisar('Contraseña cambiada. Entra de nuevo.'); }
+      avisar(u ? 'Cambios guardados' : `${datos.nombre.trim()} ya puede entrar`);
+      await abrir('equipo');
     });
-  } }, !e && h('label', {}, 'Nombre para entrar', nombre),
-    h('label', {}, e ? 'Contraseña nueva' : 'Contraseña', clave, h('small', { class: 'suave' }, '10 letras o más. Una frase corta sirve.')), error, boton),
-    quitar && h('div', { class: 'pie' }, quitar));
+  } },
+    !u && h('label', {}, 'Nombre para entrar', nombre),
+    h('label', {}, 'Rol', rol, soyYo && h('small', { class: 'suave' }, 'No puedes cambiar tu propio rol.')),
+    h('label', {}, u ? 'Contraseña nueva' : 'Contraseña', clave,
+      h('small', { class: 'suave' }, u ? 'Déjala vacía para no cambiarla.' : '10 letras o más. Una frase corta sirve.')),
+    error, boton),
+    u && !soyYo && delicado('Quitar acceso', 'Toca otra vez para quitar el acceso', error, async () => {
+      await api('DELETE', `/usuarios/${u.id}`);
+      d.close();
+      avisar(`${u.nombre} ya no puede entrar`);
+      await abrir('equipo');
+    }));
+}
+
+function hojaRol(rol, catalogo) {
+  const error = h('p', { class: 'error', role: 'alert' });
+  const boton = h('button', { class: 'boton' }, rol ? 'Guardar cambios' : 'Crear rol');
+  const nombre = h('input', { required: true, maxlength: 50, autocomplete: 'off', value: rol?.nombre ?? '', placeholder: 'Cajero' });
+  const cajas = new Map(catalogo.map((p) => [p.id, h('input', { type: 'checkbox', role: 'switch', checked: rol?.permisos.includes(p.id), onchange: () => cambio(p) })]));
+  // Prender uno prende los que necesita; apagar uno apaga los que dependen de él.
+  function cambio(p) {
+    if (cajas.get(p.id).checked) p.incluye?.forEach((x) => { cajas.get(x).checked = true; });
+    else catalogo.filter((x) => x.incluye?.includes(p.id)).forEach((x) => { cajas.get(x.id).checked = false; });
+  }
+  const grupos = [...new Set(catalogo.map((p) => p.grupo))];
+  const d = hoja(rol ? 'Editar rol' : 'Crear rol', h('form', { onsubmit: (e) => {
+    e.preventDefault();
+    enviar(boton, error, async () => {
+      const datos = { nombre: nombre.value, permisos: catalogo.filter((p) => cajas.get(p.id).checked).map((p) => p.id) };
+      await (rol ? api('PUT', `/roles/${rol.id}`, datos) : api('POST', '/roles', datos));
+      d.close();
+      avisar(rol ? 'Rol guardado' : `Rol creado: ${datos.nombre.trim()}`);
+      await abrir('equipo');
+    });
+  } },
+    h('label', {}, 'Nombre del rol', nombre),
+    grupos.map((g) => h('fieldset', {}, h('legend', {}, g), catalogo.filter((p) => p.grupo === g).map((p) =>
+      h('label', { class: 'permiso' }, h('span', {}, p.nombre, p.nota && h('small', { class: 'suave' }, p.nota)), cajas.get(p.id))))),
+    error, boton),
+    rol && delicado('Eliminar rol', 'Toca otra vez para eliminar', error, async () => {
+      await api('DELETE', `/roles/${rol.id}`);
+      d.close();
+      avisar(`Rol eliminado: ${rol.nombre}`);
+      await abrir('equipo');
+    }));
 }
 
 // ---------- arranque ----------
 // Si otra persona vendió algo, al volver a la app se ve lo último.
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && vista === 'inventario' && raiz.querySelector('main') && !document.querySelector('dialog')) refrescar().catch(() => {});
+  if (document.hidden || !raiz.querySelector('main')) return;
+  revisarPermisos();
+  if (vista === 'inventario' && raiz.querySelector('main') && !document.querySelector('dialog')) refrescar().catch(() => {});
 });
 async function arrancar() {
   try {

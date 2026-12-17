@@ -1,0 +1,24 @@
+// Lista única de permisos. "incluye" son los que necesita para tener sentido.
+export const PERMISOS = [
+  { id: 'ventas.crear', grupo: 'Movimientos', nombre: 'Crear salidas (ventas)' },
+  { id: 'entradas.crear', grupo: 'Movimientos', nombre: 'Crear entradas' },
+  { id: 'perdidas.crear', grupo: 'Movimientos', nombre: 'Anotar pérdidas', nota: 'Dañado, perdido o regalado' },
+  { id: 'movimientos.anular', grupo: 'Movimientos', nombre: 'Anular movimientos', nota: 'Solo los que puede ver' },
+  { id: 'movimientos.todos', grupo: 'Movimientos', nombre: 'Ver los movimientos de todos', nota: 'Sin esto, ve solo los suyos' },
+  { id: 'productos.crear', grupo: 'Productos', nombre: 'Agregar productos', nota: 'Escribe el costo al agregarlo' },
+  { id: 'productos.editar', grupo: 'Productos', nombre: 'Editar productos', nota: 'Nombre, foto y precio' },
+  { id: 'productos.eliminar', grupo: 'Productos', nombre: 'Eliminar productos', incluye: ['productos.editar'] },
+  { id: 'costos.ver', grupo: 'Dinero', nombre: 'Ver cuánto costó cada producto' },
+  { id: 'ganancias.ver', grupo: 'Dinero', nombre: 'Ver las ganancias', incluye: ['costos.ver'] },
+];
+const IDS = PERMISOS.map((p) => p.id);
+export const TODOS = IDS;
+export const EMPLEADO = ['ventas.crear', 'entradas.crear', 'perdidas.crear', 'movimientos.anular', 'productos.crear', 'productos.editar', 'costos.ver'];
+
+// Deja solo permisos que existen, agrega los que hacen falta y los ordena. Devuelve null si no es una lista válida.
+export function limpiarPermisos(lista) {
+  if (!Array.isArray(lista) || !lista.every((x) => IDS.includes(x))) return null;
+  const s = new Set(lista);
+  for (const p of PERMISOS) if (s.has(p.id)) p.incluye?.forEach((x) => s.add(x));
+  return IDS.filter((x) => s.has(x));
+}

@@ -1,5 +1,6 @@
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
+import { TODOS } from './permisos.js';
 
 const scryptAsync = promisify(scrypt);
 const OPCIONES = { N: 2 ** 16, r: 8, p: 1, maxmem: 128 * 1024 * 1024 };
@@ -42,10 +43,16 @@ export function crearAuth(db, { seguro }) {
   // Se compara contra esto cuando el usuario no existe, para tardar lo mismo.
   const claveFalsa = cifrarClave(randomBytes(16).toString('hex'));
 
-  const buscarUsuario = db.prepare('SELECT * FROM usuarios WHERE nombre = ? AND activo = 1');
+  const buscarUsuario = db.prepare(`
+    SELECT u.*, r.nombre AS rol, r.permisos, r.dueno FROM usuarios u JOIN roles r ON r.id = u.rol_id
+    WHERE u.nombre = ? AND u.activo = 1`);
   const buscarSesion = db.prepare(`
-    SELECT u.id, u.nombre, u.rol FROM sesiones s JOIN usuarios u ON u.id = s.usuario_id
+    SELECT u.id, u.nombre, r.nombre AS rol, r.permisos, r.dueno
+    FROM sesiones s JOIN usuarios u ON u.id = s.usuario_id JOIN roles r ON r.id = u.rol_id
     WHERE s.token = ? AND s.vence_en > ? AND u.activo = 1`);
+
+  // El dueño siempre puede todo, aunque después se agreguen permisos nuevos.
+  const perfil = (u) => ({ id: u.id, nombre: u.nombre, rol: u.rol, dueno: !!u.dueno, permisos: u.dueno ? TODOS : JSON.parse(u.permisos) });
 
   const leerToken = (req) => {
     for (const parte of (req.headers.cookie ?? '').split(';')) {
@@ -74,7 +81,7 @@ export function crearAuth(db, { seguro }) {
       db.prepare('DELETE FROM sesiones WHERE vence_en < ?').run(Date.now());
       db.prepare('INSERT INTO sesiones VALUES (?, ?, ?)').run(sha256(token), u.id, Date.now() + DURACION_SESION);
       res.cookie(cookie, token, { ...opcionesCookie, maxAge: DURACION_SESION });
-      res.json({ nombre: u.nombre, rol: u.rol });
+      res.json(perfil(u));
     },
     salir(req, res) {
       const token = leerToken(req);
@@ -84,12 +91,19 @@ export function crearAuth(db, { seguro }) {
     },
     exigir(req, res, next) {
       const token = leerToken(req);
-      req.usuario = token && buscarSesion.get(sha256(token), Date.now());
-      if (!req.usuario) return res.status(401).json({ error: 'Tu sesión terminó. Entra de nuevo.' });
+      const u = token && buscarSesion.get(sha256(token), Date.now());
+      if (!u) return res.status(401).json({ error: 'Tu sesión terminó. Entra de nuevo.' });
+      // Se lee en cada solicitud: si cambias un rol, aplica de inmediato.
+      req.usuario = perfil(u);
+      req.puede = (permiso) => req.usuario.permisos.includes(permiso);
       next();
     },
     soloDueno(req, res, next) {
-      if (req.usuario.rol !== 'dueño') return res.status(403).json({ error: 'Solo el dueño puede hacer esto.' });
+      if (!req.usuario.dueno) return res.status(403).json({ error: 'Solo el dueño puede hacer esto.' });
+      next();
+    },
+    requiere: (permiso) => (req, res, next) => {
+      if (!req.puede(permiso)) return res.status(403).json({ error: 'Tu rol no tiene permiso para esto.' });
       next();
     },
   };
