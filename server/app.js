@@ -283,7 +283,17 @@ export function crearApp({ db, dirDatos, seguro = true, proxy = false, moneda = 
       FROM movimientos m JOIN productos p ON p.id = m.producto_id
       WHERE m.tipo = 'venta' AND m.anulado_en IS NULL AND m.creado_en >= ?
       GROUP BY p.id ORDER BY ganancia DESC LIMIT 5`).all(desde);
-    res.json({ periodo: { ...periodo, ganancia: periodo.ventas - periodo.costo - periodo.perdidas }, inventario, mejores });
+    // Límites de cada día según la hora del celular: n+1 marcas dan n días.
+    const marcas = String(req.query.dias ?? '').split(',').map(Number).slice(0, 8);
+    if (!marcas.every(Number.isSafeInteger)) throw new ErrorUsuario('Solicitud inválida.');
+    const porDia = db.prepare(`
+      SELECT COALESCE(SUM(CASE WHEN tipo = 'venta' THEN cantidad * precio END), 0) AS ventas,
+             COALESCE(SUM(CASE WHEN tipo = 'venta' THEN cantidad * (precio - costo) WHEN tipo = 'perdida' THEN -cantidad * costo END), 0) AS ganancia,
+             COALESCE(SUM(CASE WHEN tipo = 'perdida' THEN cantidad * costo END), 0) AS perdidas,
+             COALESCE(SUM(CASE WHEN tipo = 'venta' THEN cantidad END), 0) AS unidades
+      FROM movimientos WHERE anulado_en IS NULL AND creado_en >= ? AND creado_en < ?`);
+    const dias = marcas.slice(1).map((fin, i) => porDia.get(marcas[i], fin));
+    res.json({ dias, periodo: { ...periodo, ganancia: periodo.ventas - periodo.costo - periodo.perdidas }, inventario, mejores });
   });
 
   api.use((req, res) => res.status(404).json({ error: 'No existe.' }));

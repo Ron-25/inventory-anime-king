@@ -113,7 +113,7 @@ function pantallaEntrar() {
   const c = h('input', { name: 'clave', type: 'password', autocomplete: 'current-password', required: true });
   raiz.replaceChildren(h('div', { class: 'entrar' },
     h('img', { src: '/logo.webp', width: 554, height: 140, alt: 'Anime King' }),
-    h('form', { onsubmit: (e) => {
+    h('form', { class: 'tarjeta', onsubmit: (e) => {
       e.preventDefault();
       enviar(boton, error, async () => {
         yo = await api('POST', '/entrar', { usuario: u.value, clave: c.value });
@@ -130,6 +130,7 @@ async function abrir(cual) {
   const main = h('main', {}, h('header', { class: 'tope' }, h('img', { src: '/logo.webp', width: 554, height: 140, alt: 'Anime King' })));
   const tab = (id, texto) => h('button', { 'aria-current': vista === id && 'page', onclick: () => abrir(id) }, icono(ICONOS[id]), texto);
   const nav = h('nav', { class: 'nav', 'aria-label': 'Secciones' },
+    h('img', { src: '/logo.webp', width: 554, height: 140, alt: '' }),
     tab('inventario', 'Inventario'),
     h('button', { class: 'nuevo', onclick: nuevoProducto }, icono(ICONOS.nuevo), 'Nuevo'),
     tab('movimientos', 'Movimientos'), esDueno() && tab('ganancias', 'Ganancias'));
@@ -140,7 +141,7 @@ async function abrir(cual) {
     if (mio === turno && main.isConnected) main.append(...contenido);
   } catch (e) {
     if (mio === turno && main.isConnected) {
-      main.append(h('div', { class: 'vacio' }, h('p', {}, e.message), h('button', { class: 'boton', onclick: () => abrir(cual) }, 'Reintentar')));
+      main.append(h('div', { class: 'vacio tarjeta' }, h('p', {}, e.message), h('button', { class: 'boton', onclick: () => abrir(cual) }, 'Reintentar')));
     }
   }
 }
@@ -159,7 +160,7 @@ async function verInventario() {
   pintarRejilla = () => {
     barra.hidden = !productos.length;
     if (!productos.length) {
-      return caja.replaceChildren(h('div', { class: 'vacio' }, h('h1', {}, 'Agrega tu primer producto'),
+      return caja.replaceChildren(h('div', { class: 'vacio tarjeta' }, h('h1', {}, 'Agrega tu primer producto'),
         h('p', {}, 'Ponle foto, lo que te costó y a cuánto lo vendes.'),
         h('button', { class: 'boton', onclick: nuevoProducto }, 'Agregar producto')));
     }
@@ -167,7 +168,7 @@ async function verInventario() {
     const lista = productos.filter((p) => normal(p.nombre).includes(q));
     caja.replaceChildren(lista.length
       ? h('ul', { class: 'rejilla' }, lista.map(ficha))
-      : h('div', { class: 'vacio' }, h('p', {}, `No hay productos con “${busqueda.trim()}”.`)));
+      : h('div', { class: 'vacio tarjeta' }, h('p', {}, `No hay productos con “${busqueda.trim()}”.`)));
   };
   pintarRejilla();
   return [barra, caja];
@@ -426,7 +427,7 @@ function nuevoProducto() {
 
   let tecla = null; // lo que hace cada tecla en el paso actual
   function numeros({ valor, mostrar, conPunto, listo, texto }) {
-    const pantalla = h('output', { class: 'cifra pantalla' });
+    const pantalla = h('output', { class: 'pantalla' });
     const ok = h('button', { class: 'boton', type: 'button', onclick: () => listo(valor) }, texto);
     const pintar = () => { pantalla.textContent = mostrar(valor); ok.disabled = !valor || valor === '.'; };
     tecla = (t) => {
@@ -527,8 +528,8 @@ function nuevoProducto() {
 async function verMovimientos() {
   const primeros = await api('GET', '/movimientos');
   const titulo = h('h1', {}, 'Movimientos');
-  if (!primeros.length) return [titulo, h('div', { class: 'vacio' }, h('p', {}, 'Aquí verás cada venta y cada entrada. Toca un producto del inventario para anotar la primera.')), !esDueno() && pieSesion()].filter(Boolean);
-  const caja = h('div');
+  if (!primeros.length) return [titulo, h('div', { class: 'vacio tarjeta' }, h('p', {}, 'Aquí verás cada venta y cada entrada. Toca un producto del inventario para anotar la primera.')), !esDueno() && pieSesion()].filter(Boolean);
+  const caja = h('div', { class: 'dia-caja' });
   const mas = h('button', { class: 'boton', onclick: () => enviar(mas, error, async () => agregar(await api('GET', `/movimientos?antes=${ultimo}`))) }, 'Ver más');
   const error = h('p', { class: 'error', role: 'alert' });
   let ultimo, dia, ul;
@@ -539,13 +540,14 @@ async function verMovimientos() {
       const deDia = f.toLocaleDateString('es', { weekday: 'long', day: 'numeric', month: 'long' });
       if (deDia !== dia) {
         dia = deDia;
-        caja.append(h('h2', { class: 'dia' }, f.toDateString() === new Date().toDateString() ? 'Hoy' : deDia[0].toUpperCase() + deDia.slice(1)), (ul = h('ul', { class: 'lista' })));
+        caja.append(h('section', { class: 'tarjeta' }, h('h2', {}, f.toDateString() === new Date().toDateString() ? 'Hoy' : deDia[0].toUpperCase() + deDia.slice(1)), (ul = h('ul', { class: 'lista' }))));
       }
       const monto = m.cantidad * (m.tipo === 'venta' ? m.precio : m.costo);
       ul.append(h('li', { class: m.anulado_en && 'anulado' },
         h('div', { class: 'mini' }, imagen(m.foto)),
         h('div', {}, h('strong', {}, m.nombre),
-          h('small', { class: 'suave' }, `${NOMBRES[m.tipo]} de ${m.cantidad}, ${f.toLocaleTimeString('es', { hour: 'numeric', minute: '2-digit' })}${esDueno() && m.usuario ? `, ${m.usuario}` : ''}`)),
+          h('span', { class: `chapa ${m.tipo}` }, `${NOMBRES[m.tipo]} de ${m.cantidad}`),
+          h('small', { class: 'suave' }, `${f.toLocaleTimeString('es', { hour: 'numeric', minute: '2-digit' })}${esDueno() && m.usuario ? `, ${m.usuario}` : ''}`)),
         h('div', { class: 'der' },
           h('span', { class: `monto ${m.tipo === 'venta' ? 'gana' : m.tipo === 'perdida' ? 'pierde' : ''}` }, `${m.tipo === 'venta' ? '+' : '−'}${plata(monto)}`),
           m.anulado_en ? h('small', { class: 'suave' }, ' Anulado') : h('button', { class: 'enlace', 'aria-label': `Anular ${NOMBRES[m.tipo]} de ${m.nombre}`, onclick: (e) => {
@@ -572,38 +574,105 @@ function inicioDe(p) {
   return p === 'todo' ? 0 : f.getTime();
 }
 
+// Barra proporcional; la altura va por CSSOM porque la CSP no admite estilos en línea.
+function barra(valor, max) {
+  const i = h('i');
+  i.style.height = `${max > 0 ? (Math.max(0, valor) / max) * 100 : 0}%`;
+  return i;
+}
+// Tope redondo para el eje: 1, 2, 4 o 10 por una potencia de diez.
+function topeEje(max) {
+  if (max <= 0) return 10000;
+  const base = 10 ** Math.floor(Math.log10(max));
+  return [1, 2, 4, 10].find((k) => k * base >= max) * base;
+}
+const plataCorta = (c) => new Intl.NumberFormat('en-US', { style: 'currency', currency: config.moneda, currencyDisplay: 'narrowSymbol',
+  notation: c >= 1e6 ? 'compact' : 'standard', minimumFractionDigits: 0, maximumFractionDigits: c < 1000 ? 2 : 1 }).format(c / 100);
+
+function graficaVentas(dias, fechas) {
+  const max = topeEje(Math.max(...dias.map((d) => d.ventas)));
+  const lectura = h('p', { class: 'lectura suave', 'aria-live': 'polite' });
+  const nombreDia = (i) => (i === dias.length - 1 ? 'Hoy' : fechas[i].toLocaleDateString('es', { weekday: 'long', day: 'numeric' }));
+  const texto = (i) => `${nombreDia(i)[0].toUpperCase()}${nombreDia(i).slice(1)}: vendiste ${plata(dias[i].ventas)}, ${dias[i].ganancia < 0 ? 'perdiste' : 'ganaste'} ${plata(Math.abs(dias[i].ganancia))}`;
+  const botones = dias.map((d, i) => h('button', { type: 'button', 'aria-label': texto(i), onclick: () => elegir(i), onpointerenter: () => elegir(i), onfocus: () => elegir(i) }, barra(d.ventas, max)));
+  function elegir(i) {
+    botones.forEach((b, j) => b.setAttribute('aria-pressed', String(i === j)));
+    lectura.textContent = texto(i);
+  }
+  elegir(dias.length - 1);
+  const guias = [0, 0.25, 0.5, 0.75, 1].map((k) => {
+    const g = h('div', { class: 'guia', 'aria-hidden': 'true' }, h('span', {}, plataCorta(max * k)));
+    g.style.bottom = `${k * 100}%`;
+    return g;
+  });
+  return h('section', { class: 'tarjeta' }, h('h2', {}, 'Ventas de los últimos 7 días'), lectura,
+    h('div', { class: 'grafica' }, guias, h('div', { class: 'columnas' }, botones)),
+    h('div', { class: 'dias', 'aria-hidden': 'true' }, fechas.map((f, i) => h('span', {}, i === dias.length - 1 ? 'Hoy' : f.toLocaleDateString('es', { weekday: 'short' })))));
+}
+
 async function verGanancias() {
-  const [r, equipo] = await Promise.all([api('GET', `/resumen?desde=${inicioDe(periodo)}`), api('GET', '/equipo')]);
-  const { periodo: t, inventario: inv } = r;
-  const fila = (a, b, clase) => h('div', { class: 'fila' }, h('dt', {}, a), h('dd', { class: clase }, b));
+  // Siete días y el fin de hoy, a medianoche local aunque haya cambio de hora.
+  const marcas = Array.from({ length: 8 }, (_, i) => { const f = new Date(); f.setHours(0, 0, 0, 0); f.setDate(f.getDate() - 6 + i); return f; });
+  const [r, equipo] = await Promise.all([
+    api('GET', `/resumen?desde=${inicioDe(periodo)}&dias=${marcas.map(Number).join(',')}`), api('GET', '/equipo')]);
+  const { periodo: t, inventario: inv, dias } = r;
   const cuando = { hoy: 'hoy', semana: 'esta semana', mes: 'este mes', todo: 'en total' }[periodo];
+  const menos = (c) => `${c ? '−' : ''}${plata(c)}`;
+  const kpi = (clase, dibujo, texto, valor, nota, campo) => {
+    const max = Math.max(...dias.map((d) => d[campo]));
+    return h('div', { class: `kpi ${clase}` }, icono(dibujo), h('dt', {}, texto), h('dd', {}, valor, h('br'), h('small', {}, nota)),
+      h('div', { class: 'barritas', 'aria-hidden': 'true' }, dias.map((d) => barra(d[campo], max))));
+  };
+  const hora = new Date().getHours();
+  const saludo = hora < 12 ? 'Buenos días' : hora < 19 ? 'Buenas tardes' : 'Buenas noches';
+  const hoy = dias.at(-1);
+  const posible = inv.venta - inv.costo;
+  const partes = h('div', { class: 'partes', 'aria-hidden': 'true' });
+  if (inv.venta > 0) {
+    for (const v of posible > 0 ? [inv.costo, posible] : [1]) {
+      const i = h('i');
+      i.style.flex = `${v} 1 0`;
+      partes.append(i);
+    }
+  }
   return [
-    h('div', { class: 'opciones', role: 'group', 'aria-label': 'Periodo' }, Object.entries(PERIODOS).map(([id, texto]) =>
-      h('button', { 'aria-pressed': String(id === periodo), onclick: () => { periodo = id; abrir('ganancias'); } }, texto))),
-    h('div', { class: 'gran' }, h('h1', {}, `${t.ganancia < 0 ? 'Perdiste' : 'Ganaste'} ${cuando}`),
-      h('p', { class: `cifra ${t.ganancia < 0 ? 'pierde' : 'gana'}` }, plata(Math.abs(t.ganancia)))),
-    h('dl', { class: 'cuenta' },
-      fila(`Vendiste ${t.unidades} ${t.unidades === 1 ? 'producto' : 'productos'}`, plata(t.ventas)),
-      fila('Te habían costado', `−${plata(t.costo)}`),
-      t.perdidas > 0 && fila('Dañado, perdido o regalado', `−${plata(t.perdidas)}`, 'pierde')),
-    h('section', { class: 'seccion' }, h('h2', {}, 'Lo que tienes en inventario'),
-      h('dl', { class: 'cuenta' },
-        fila('Unidades', inv.unidades.toLocaleString('es-US')), fila('Invertido', plata(inv.costo)), fila('Si lo vendes todo', plata(inv.venta)),
-        fila('Ganarías', plata(inv.venta - inv.costo), inv.venta >= inv.costo ? 'gana' : 'pierde'))),
-    r.mejores.length > 0 && h('section', { class: 'seccion' }, h('h2', {}, 'Lo que más te deja'),
-      h('ul', { class: 'lista' }, r.mejores.map((m) => h('li', {}, h('div', { class: 'mini' }, imagen(m.foto)),
-        h('div', {}, h('strong', {}, m.nombre), h('small', { class: 'suave' }, `${m.unidades} ${m.unidades === 1 ? 'vendido' : 'vendidos'}`)),
-        h('div', { class: 'der' }, plata(m.ganancia)))))),
-    verEquipo(equipo),
+    h('header', { class: 'saludo' }, h('h1', {}, `${saludo}, ${yo.nombre}`),
+      h('p', { class: 'suave' }, hoy.unidades ? `Hoy llevas ${hoy.unidades} ${hoy.unidades === 1 ? 'producto vendido' : 'productos vendidos'}.` : 'Hoy todavía no hay ventas.')),
+    h('section', { class: 'tarjeta' },
+      h('div', { class: 'titulo' }, h('h2', {}, 'Resultados de la tienda'),
+        h('div', { class: 'opciones', role: 'group', 'aria-label': 'Periodo' }, Object.entries(PERIODOS).map(([id, texto]) =>
+          h('button', { 'aria-pressed': String(id === periodo), onclick: () => { periodo = id; abrir('ganancias'); } }, texto)))),
+      h('dl', { class: 'kpis' },
+        kpi('', ICONOS.ganancias, `${t.ganancia < 0 ? 'Perdiste' : 'Ganaste'} ${cuando}`, plata(Math.abs(t.ganancia)), 'ya sin el costo', 'ganancia'),
+        kpi('c2', 'M6 8h12l1 12H5zM9 8V7a3 3 0 016 0v1', 'Ventas', plata(t.ventas), `costó ${plata(t.costo)}`, 'ventas'),
+        kpi('c3', 'M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9', 'Vendidos', t.unidades.toLocaleString('es-US'), t.unidades === 1 ? 'producto' : 'productos', 'unidades'),
+        kpi('c4', 'M12 4l9 16H3zM12 10v4M12 17h.01', 'Pérdidas', plata(t.perdidas), 'dañado o regalado', 'perdidas')),
+      h('p', { class: 'nota suave' }, 'Las barritas muestran los últimos 7 días. La oscura es hoy.')),
+    h('div', { class: 'pareja' },
+      graficaVentas(dias, marcas.slice(0, 7)),
+      h('section', { class: 'tarjeta' }, h('h2', {}, 'Tu inventario'),
+        h('p', { class: 'lectura suave' }, 'Si lo vendes todo, recibes'), h('p', { class: 'grande' }, plata(inv.venta)), partes,
+        h('dl', { class: 'leyenda' },
+          h('div', { class: 'fila p1' }, h('dt', {}, 'Invertido'), h('dd', {}, plata(inv.costo))),
+          h('div', { class: 'fila p2' }, h('dt', {}, posible < 0 ? 'Perderías' : 'Ganarías'), h('dd', {}, plata(Math.abs(posible)))),
+          h('div', { class: 'fila' }, h('dt', {}, 'Unidades'), h('dd', {}, inv.unidades.toLocaleString('es-US')))))),
+    h('div', { class: 'pareja igual' },
+      h('section', { class: 'tarjeta' }, h('h2', {}, 'Lo que más te deja'),
+        r.mejores.length
+          ? h('ul', { class: 'lista' }, r.mejores.map((m) => h('li', {}, h('div', { class: 'mini' }, imagen(m.foto)),
+            h('div', {}, h('strong', {}, m.nombre), h('small', { class: 'suave' }, `${m.unidades} ${m.unidades === 1 ? 'vendido' : 'vendidos'}`)),
+            h('div', { class: 'der' }, m.ganancia < 0 ? menos(-m.ganancia) : plata(m.ganancia)))))
+          : h('p', { class: 'suave' }, 'Cuando vendas algo, aquí verás qué productos te dejan más.')),
+      verEquipo(equipo)),
     pieSesion(),
-  ].filter(Boolean);
+  ];
 }
 
 const pieSesion = () => h('div', { class: 'pie seccion' }, h('span', { class: 'suave' }, `Entraste como ${yo.nombre}`),
   h('button', { class: 'enlace', onclick: async () => { try { await api('POST', '/salir'); pantallaEntrar(); } catch (e) { avisar(e.message); } } }, 'Salir'));
 
 // ---------- equipo ----------
-const verEquipo = (equipo) => h('section', { class: 'seccion' }, h('h2', {}, 'Tu equipo'),
+const verEquipo = (equipo) => h('section', { class: 'tarjeta' }, h('h2', {}, 'Tu equipo'),
   h('p', { class: 'suave' }, 'Agregan productos y anotan ventas. No ven las ganancias.'),
   h('ul', { class: 'lista equipo' }, equipo.map((e) => h('li', {}, h('strong', {}, e.nombre),
     h('button', { class: 'enlace', 'aria-label': `Cambiar acceso de ${e.nombre}`, onclick: () => hojaEmpleado(e) }, 'Cambiar')))),

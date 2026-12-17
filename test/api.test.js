@@ -94,7 +94,9 @@ test('la ganancia resta costo y pérdidas, e ignora lo anulado', async () => {
   const x = await mover(p.id, 'venta', 1, 9900);
   await pedir('POST', `/api/movimientos/${x.datos.id}/anular`);
   await pedir('PUT', `/api/productos/${p.id}`, { nombre: 'Figura', costo: 1, precio: 1 }); // no cambia el pasado
-  const { periodo } = (await pedir('GET', `/api/resumen?desde=${desde}`)).datos;
+  const { periodo, dias } = (await pedir('GET', `/api/resumen?desde=${desde}&dias=0,${desde},${Date.now() + 1000}`)).datos;
+  assert.deepEqual(dias[1], { ventas: 7000, ganancia: 3000, perdidas: 1000, unidades: 3 });
+  assert.equal((await pedir('GET', '/api/resumen?dias=1,x')).estado, 400);
   assert.deepEqual(periodo, { ventas: 7000, costo: 3000, perdidas: 1000, unidades: 3, ganancia: 3000 });
 });
 
