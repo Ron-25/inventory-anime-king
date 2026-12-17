@@ -7,7 +7,7 @@ services:
       MONEDA: ${MONEDA:-USD}
       DECIMALES: ${DECIMALES:-2}
     # Solo accesible desde el propio VPS; a internet sale por el proxy con HTTPS.
-    ports: ["127.0.0.1:${PUERTO:-3000}:3000"]
+    ports: ["127.0.0.1:${PORT:-3000}:3000"]
     volumes: ["datos:/app/datos"]
     read_only: true
     tmpfs: [/tmp]
