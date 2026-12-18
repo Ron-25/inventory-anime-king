@@ -6,6 +6,7 @@ Inventario para la tienda: productos con foto, ventas, entradas, pérdidas y gan
 
 ```sh
 npm install
+npm run modelo           # baja el modelo para buscar con foto (24 MB, una sola vez)
 npm run usuario -- ron   # crea al dueño, pide la contraseña
 npm run dev              # http://localhost:3000
 npm test
@@ -43,6 +44,15 @@ Lo demás se maneja en la app, en **Equipo** (solo lo ve el dueño):
 - **Roles y permisos**: crear roles y elegir qué puede hacer cada uno. El servidor revisa cada permiso y los cambios aplican al momento.
 
 El rol Dueño puede todo y no se puede modificar. La lista de permisos está en `server/permisos.js`.
+
+## Buscar con foto
+
+En Productos, el botón de la cámara junto al buscador abre la cámara: pones el producto dentro del cuadro, tocas el botón y la app te dice cuál es. Si no está segura, te muestra los más parecidos para que elijas.
+
+- Lo reconoce un modelo abierto (DINOv2 small de Meta, licencia Apache 2.0) que corre **en tu propio servidor**: ninguna foto sale a otro servicio. Cada búsqueda tarda menos de medio segundo.
+- Solo encuentra productos que tienen foto. Funciona mejor si la foto del producto y la que tomas muestran solo el producto, de cerca.
+- La cámara en vivo necesita HTTPS (en `localhost` también funciona). Por `http://` en la red local, el celular abre su cámara normal.
+- Con Docker el modelo ya viene dentro de la imagen. Sin el modelo, la app funciona igual y el botón no aparece.
 
 ## Respaldos
 

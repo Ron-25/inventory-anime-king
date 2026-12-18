@@ -30,7 +30,7 @@ function nombre(v) {
   return n;
 }
 
-export function crearApp({ db, dirDatos, seguro = true, proxy = false, moneda = 'USD', decimales = 2 }) {
+export function crearApp({ db, dirDatos, seguro = true, proxy = false, moneda = 'USD', decimales = 2, vision = null }) {
   const app = express();
   const auth = crearAuth(db, { seguro });
   const dirFotos = path.resolve(dirDatos, 'fotos');
@@ -66,7 +66,7 @@ export function crearApp({ db, dirDatos, seguro = true, proxy = false, moneda = 
     if (req.method !== 'GET' && req.get('X-Anime-King') !== '1') throw new ErrorUsuario('Solicitud no permitida.', 403);
     next();
   });
-  api.get('/config', (req, res) => res.json({ moneda, decimales }));
+  api.get('/config', (req, res) => res.json({ moneda, decimales, buscarConFoto: Boolean(vision) }));
   api.post('/entrar', express.json({ limit: '2kb' }), auth.entrar);
   api.post('/salir', auth.salir);
 
@@ -265,9 +265,31 @@ export function crearApp({ db, dirDatos, seguro = true, proxy = false, moneda = 
     const anterior = producto(p.id).foto;
     db.prepare('UPDATE productos SET foto = ? WHERE id = ?').run(base, p.id);
     if (anterior) {
+      vision?.olvidar(anterior);
       await Promise.all(['', '-m'].map((s) => fs.rm(path.join(dirFotos, `${anterior}${s}.webp`), { force: true })));
     }
+    // La huella se saca aparte para no hacer esperar a quien subió la foto.
+    vision?.indexar(base).catch((e) => console.error('No se pudo sacar la huella de la foto:', e.message));
     res.json(visible(req, producto(p.id)));
+  });
+
+  // Toma una foto y dice qué productos se parecen. Cualquiera con sesión puede buscar.
+  api.post('/buscar-con-foto', express.raw({ type: 'image/*', limit: '12mb' }), async (req, res) => {
+    if (!vision) throw new ErrorUsuario('Buscar con foto no está activo en este servidor.', 503);
+    if (!Buffer.isBuffer(req.body)) throw new ErrorUsuario('Ese archivo no es una foto.');
+    let formato;
+    try {
+      ({ format: formato } = await sharp(req.body, { limitInputPixels: 50_000_000 }).metadata());
+    } catch { /* se avisa abajo */ }
+    if (!['jpeg', 'png', 'webp', 'heif'].includes(formato)) throw new ErrorUsuario('No se pudo leer esa foto. Prueba con otra.');
+    let parecidos;
+    try {
+      parecidos = await vision.buscar(req.body);
+    } catch {
+      throw new ErrorUsuario('No se pudo leer esa foto. Prueba con otra.');
+    }
+    if (!parecidos) throw new ErrorUsuario('Hay muchas búsquedas a la vez. Prueba en un momento.', 503);
+    res.json({ parecidos, sinHuella: vision.pendientes() });
   });
 
   // ---------- movimientos ----------

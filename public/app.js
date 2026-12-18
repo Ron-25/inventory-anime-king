@@ -40,6 +40,7 @@ const ICONOS = {
   nuevo: 'M12 5v14M5 12h14',
   movimientos: 'M7 4v16M3 8l4-4 4 4M17 20V4M13 16l4 4 4-4',
   ganancias: 'M3 17l6-6 4 4 8-9M15 6h6v6',
+  camara: 'M4 8.5h3l1.8-2.5h6.4L17 8.5h3V19H4zM12 16.5a3.2 3.2 0 100-6.4 3.2 3.2 0 000 6.4z',
   equipo: 'M9 11a3.5 3.5 0 100-7 3.5 3.5 0 000 7zM2.5 20a6.5 6.5 0 0113 0M16 4.3a3.5 3.5 0 010 6.4M18.5 14.6a6.5 6.5 0 013 5.4',
 };
 
@@ -173,7 +174,9 @@ async function verInventario() {
   const caja = h('div');
   const buscar = h('input', { type: 'search', placeholder: 'Buscar producto', 'aria-label': 'Buscar producto', value: busqueda, enterkeyhint: 'search',
     oninput: () => { busqueda = buscar.value; pintarRejilla(); } });
-  const barraBuscar = h('div', { class: 'buscar' }, buscar);
+  const barraBuscar = h('div', { class: 'buscar' }, buscar,
+    config.buscarConFoto && h('button', { type: 'button', class: 'con-foto', 'aria-label': 'Buscar con la cámara', title: 'Buscar con la cámara', onclick: buscarConFoto },
+      icono(ICONOS.camara)));
   const cuantos = h('p', { class: 'suave' });
   const botonesModo = Object.entries({ lista: ['Ver como lista', 'M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01'], fotos: ['Ver fotos grandes', ICONOS.inventario] })
     .map(([id, [texto, dibujo]]) => h('button', { type: 'button', 'aria-label': texto, title: texto, onclick: () => {
@@ -205,6 +208,135 @@ async function verInventario() {
   };
   pintarRejilla();
   return [cabecera, barraBuscar, filtros, caja];
+}
+
+// ---------- buscar con la cámara ----------
+// Apuntas al producto, tocas el botón y la app dice cuál es. La foto se recorta al cuadro y se achica antes de subirla.
+// Se da por encontrado si se parece mucho, o si se parece bastante y le saca mucha ventaja al segundo.
+const SEGURO = [[0.6, 0.08], [0.4, 0.2]];
+const QUIZAS = 0.3;   // por debajo de esto no se muestra como opción
+async function recortarCuadro(fuente, ancho, alto, cuadro) {
+  const lado = 336;
+  const lienzo = h('canvas', { width: lado, height: lado });
+  const ctx = lienzo.getContext('2d');
+  const { x, y, l } = cuadro ?? { x: (ancho - Math.min(ancho, alto)) / 2, y: (alto - Math.min(ancho, alto)) / 2, l: Math.min(ancho, alto) };
+  ctx.drawImage(fuente, x, y, l, l, 0, 0, lado, lado);
+  return new Promise((r) => lienzo.toBlob(r, 'image/jpeg', 0.85));
+}
+
+function buscarConFoto() {
+  let flujo = null;
+  const error = h('p', { class: 'error', role: 'alert' });
+  const video = h('video', { autoplay: true, muted: true, playsinline: true, 'aria-hidden': 'true' });
+  const cuadro = h('div', { class: 'cuadro' });
+  const pista = h('p', { class: 'pista' }, 'Pon el producto dentro del cuadro');
+  const visor = h('div', { class: 'visor' }, video, cuadro, pista);
+  const disparo = h('button', { type: 'button', class: 'disparo', 'aria-label': 'Tomar foto y buscar', onclick: () => tomar() });
+  // Sin cámara en vivo (permiso negado o página sin https) se usa la cámara normal del celular.
+  const respaldo = h('input', { type: 'file', accept: 'image/*', capture: 'environment', 'aria-label': 'Tomar foto del producto', onchange: async () => {
+    const archivo = respaldo.files[0];
+    respaldo.value = '';
+    if (!archivo) return;
+    try {
+      const bmp = await createImageBitmap(archivo, { imageOrientation: 'from-image' });
+      const blob = await recortarCuadro(bmp, bmp.width, bmp.height);
+      bmp.close();
+      await mandar(blob);
+    } catch { error.textContent = 'No se pudo leer esa foto. Prueba con otra.'; }
+  } });
+  const abrirCamara = h('label', { class: 'boton' }, respaldo, 'Abrir la cámara');
+  const zona = h('div', { class: 'zona' });
+  const d = hoja('Buscar con foto', zona, error);
+  d.classList.add('camara');
+  d.addEventListener('close', () => flujo?.getTracks().forEach((t) => t.stop()));
+
+  async function encender() {
+    error.textContent = '';
+    if (!navigator.mediaDevices?.getUserMedia) return sinVivo();
+    try {
+      flujo = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 1280 } }, audio: false });
+      if (!d.open) return flujo.getTracks().forEach((t) => t.stop());
+      video.srcObject = flujo;
+      zona.replaceChildren(visor, h('div', { class: 'gatillo' }, disparo));
+      disparo.focus();
+    } catch { sinVivo(); }
+  }
+  function sinVivo() {
+    zona.replaceChildren(h('div', { class: 'vacio' }, icono(ICONOS.camara), h('p', {}, 'Tómale una foto al producto de cerca, que se vea solo él.')), abrirCamara);
+  }
+
+  async function tomar() {
+    if (disparo.disabled || !video.videoWidth) return;
+    // Lo que se ve dentro del cuadro es exactamente lo que se manda.
+    const v = video.getBoundingClientRect();
+    const c = cuadro.getBoundingClientRect();
+    const k = Math.max(v.width / video.videoWidth, v.height / video.videoHeight);
+    const ox = (v.width - video.videoWidth * k) / 2;
+    const oy = (v.height - video.videoHeight * k) / 2;
+    const recorte = { x: (c.left - v.left - ox) / k, y: (c.top - v.top - oy) / k, l: c.width / k };
+    disparo.disabled = true;
+    visor.classList.add('flash');
+    try { await mandar(await recortarCuadro(video, video.videoWidth, video.videoHeight, recorte)); }
+    finally { disparo.disabled = false; visor.classList.remove('flash'); }
+  }
+
+  async function mandar(blob) {
+    error.textContent = '';
+    pista.textContent = 'Buscando…';
+    const enVivo = visor.isConnected;
+    if (!enVivo) zona.replaceChildren(h('div', { class: 'vacio' }, h('p', {}, 'Buscando…')));
+    try {
+      const { parecidos, sinHuella } = await api('POST', '/buscar-con-foto', blob);
+      if (!d.open) return;
+      if (!productos.length) await cargarProductos();
+      mostrar(parecidos, sinHuella, URL.createObjectURL(blob));
+    } catch (e) {
+      error.textContent = e.message;
+      if (!enVivo) sinVivo();
+    } finally { pista.textContent = 'Pon el producto dentro del cuadro'; }
+  }
+
+  function mostrar(parecidos, sinHuella, tomada) {
+    flujo?.getTracks().forEach((t) => t.stop());
+    flujo = null;
+    const porId = new Map(productos.map((p) => [p.id, p]));
+    const todos = parecidos.map((r) => ({ ...r, p: porId.get(r.id) })).filter((r) => r.p);
+    const lista = todos.filter((r) => r.parecido >= QUIZAS);
+    const [primero] = lista;
+    const ventaja = primero ? primero.parecido - (todos[1]?.parecido ?? 0) : 0;
+    const seguro = primero && SEGURO.some(([minimo, margen]) => primero.parecido >= minimo && ventaja >= margen);
+    const elegir = (p) => { d.close(); hojaProducto(p); };
+    const opcion = (r) => h('li', {}, h('button', { type: 'button', class: 'opcion', onclick: () => elegir(r.p) },
+      h('span', { class: 'mini' }, imagen(r.p.foto)),
+      h('span', { class: 'que' }, h('strong', {}, r.p.nombre), h('small', { class: 'suave' }, existencias(r.p.stock))),
+      h('span', { class: 'num' }, plata(r.p.precio))));
+    const otraVez = h('button', { type: 'button', class: 'enlace', onclick: () => { URL.revokeObjectURL(tomada); encender(); } }, 'Tomar otra foto');
+    const nota = sinHuella ? h('p', { class: 'suave nota' }, `${sinHuella} ${sinHuella === 1 ? 'producto nuevo se está' : 'productos nuevos se están'} preparando para buscar con foto.`) : null;
+    const tuya = h('img', { class: 'tomada', src: tomada, alt: 'La foto que tomaste' });
+    const poner = (...partes) => zona.replaceChildren(...partes.filter(Boolean));
+    if (seguro) {
+      const p = primero.p;
+      poner(h('div', { class: 'hallazgo' },
+        h('div', { class: 'par' }, tuya, h('span', { class: 'foto' }, imagen(p.foto, false))),
+        h('p', { class: 'suave' }, '¡Lo encontré!'),
+        h('h3', {}, p.nombre),
+        h('p', {}, h('strong', {}, plata(p.precio)), ' · ', existencias(p.stock)),
+        h('button', { type: 'button', class: 'boton', onclick: () => elegir(p) }, 'Abrir producto')),
+        lista.length > 1 && h('details', {}, h('summary', {}, 'No es este'), h('ul', { class: 'opciones-foto' }, lista.slice(1, 4).map(opcion))),
+        h('div', { class: 'pie' }, otraVez), nota);
+    } else if (lista.length) {
+      poner(h('div', { class: 'duda' }, tuya, h('div', {}, h('h3', {}, '¿Es alguno de estos?'), h('p', { class: 'suave' }, 'Toca el que es.'))),
+        h('ul', { class: 'opciones-foto' }, lista.slice(0, 4).map(opcion)), h('div', { class: 'pie' }, otraVez), nota);
+    } else {
+      poner(h('div', { class: 'duda' }, tuya, h('div', {}, h('h3', {}, 'No lo reconozco'),
+        h('p', { class: 'suave' }, 'Acércate más y que se vea solo el producto. Si es nuevo, primero agrégalo con su foto.'))),
+        h('div', { class: 'pie' }, otraVez,
+          puede('productos.crear') && h('button', { type: 'button', class: 'boton', onclick: () => { d.close(); nuevoProducto(); } }, 'Agregar producto')), nota);
+    }
+    d.addEventListener('close', () => URL.revokeObjectURL(tomada), { once: true });
+  }
+
+  encender();
 }
 
 const FILTROS = {

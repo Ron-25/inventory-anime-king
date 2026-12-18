@@ -51,6 +51,11 @@ export function abrirDb(dirDatos) {
     ) STRICT;
     CREATE INDEX IF NOT EXISTS mov_fecha ON movimientos(creado_en);
     CREATE INDEX IF NOT EXISTS mov_producto ON movimientos(producto_id, id);
+    -- Huella de cada foto para reconocer productos con la cámara (se puede volver a calcular).
+    CREATE TABLE IF NOT EXISTS huellas (
+      foto TEXT PRIMARY KEY,
+      vector BLOB NOT NULL
+    ) STRICT;
   `);
   return db;
 }

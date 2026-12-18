@@ -305,3 +305,46 @@ legend + * { clear: both; }
 #aviso:empty { display: none; }
 #aviso button { color: var(--lima); }
 @media (prefers-reduced-motion: reduce) { * { animation-duration: 1ms !important; } }
+
+/* Buscar con la cámara */
+.buscar { display: flex; gap: 8px; align-items: center; }
+.buscar input[type=search] { flex: 1; min-width: 0; }
+.con-foto { flex: none; width: 52px; height: 52px; border-radius: 50%; background: var(--bosque); color: #fff; display: grid; place-items: center; }
+.con-foto svg, .camara .vacio svg { width: 24px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linejoin: round; }
+.con-foto:active { transform: scale(.94); }
+.camara { max-width: 520px; }
+.visor { position: relative; aspect-ratio: 3 / 4; max-height: 62dvh; margin-inline: auto; border-radius: 22px; overflow: hidden; background: #0b2422; }
+.visor video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.cuadro { position: absolute; left: 50%; top: 46%; width: 72%; aspect-ratio: 1; transform: translate(-50%, -50%); border-radius: 20px;
+  box-shadow: 0 0 0 100vmax rgb(11 36 34 / .45); outline: 3px solid #fff; }
+.pista { position: absolute; inset: auto 0 14px; text-align: center; color: #fff; font-weight: 650; text-shadow: 0 1px 3px rgb(0 0 0 / .5); }
+.visor.flash::after { content: ''; position: absolute; inset: 0; background: #fff; animation: flash .25s ease-out forwards; }
+@keyframes flash { to { opacity: 0; } }
+.gatillo { display: grid; place-items: center; padding-top: 16px; }
+.disparo { width: 76px; height: 76px; border-radius: 50%; background: var(--papel); box-shadow: inset 0 0 0 5px var(--bosque), inset 0 0 0 9px var(--papel), inset 0 0 0 40px var(--menta); }
+.disparo:active { transform: scale(.92); }
+.disparo:disabled { opacity: .5; }
+.disparo:focus-visible { outline: 3px solid var(--g1); outline-offset: 3px; }
+.camara .vacio { display: grid; justify-items: center; gap: 10px; padding: 28px 8px; text-align: center; }
+.camara .vacio svg { width: 44px; color: var(--tinta-2); }
+.camara label.boton { position: relative; display: grid; place-items: center; cursor: pointer; }
+.camara label.boton input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.hallazgo { display: grid; justify-items: center; text-align: center; gap: 4px; }
+.hallazgo .par { display: grid; grid-template-columns: 1fr 1.6fr; gap: 10px; align-items: end; width: 100%; margin-bottom: 8px; }
+.hallazgo .foto { border-radius: 22px; }
+.hallazgo h3 { font-size: 1.4rem; line-height: 1.2; overflow-wrap: anywhere; }
+.hallazgo .boton { width: 100%; margin-top: 12px; }
+.tomada { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 16px; display: block; }
+.duda { display: grid; grid-template-columns: 96px 1fr; gap: 14px; align-items: center; margin-bottom: 12px; }
+.duda h3 { font-size: 1.2rem; }
+.opciones-foto { list-style: none; padding: 0; display: grid; gap: 8px; margin-top: 8px; }
+.opcion { display: grid; grid-template-columns: 56px 1fr auto; gap: 12px; align-items: center; width: 100%; padding: 8px 12px 8px 8px; border-radius: 18px; background: var(--gris); text-align: left; }
+.opcion .mini { width: 56px; height: 56px; }
+.opcion .que { display: grid; min-width: 0; }
+.opcion strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 650; }
+.opcion .num { font-weight: 700; }
+.camara details { width: 100%; margin-top: 14px; }
+.camara summary { min-height: 44px; display: flex; align-items: center; justify-content: center; font-weight: 600; cursor: pointer; }
+.camara .pie { justify-content: center; gap: 12px; flex-wrap: wrap; }
+.camara .nota { text-align: center; font-size: .9rem; margin-top: 6px; }
+@media (prefers-reduced-motion: reduce) { .visor.flash::after { animation: none; opacity: 0; } }
