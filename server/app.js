@@ -380,6 +380,77 @@ export function crearApp({ db, dirDatos, seguro = true, proxy = false, moneda = 
     res.json({ dias, periodo: { ...periodo, ganancia: periodo.ventas - periodo.costo - periodo.perdidas }, inventario, mejores });
   });
 
+  // ---------- socios ----------
+  // Cada movimiento se anota tal cual lo escribe el usuario; aquí no se reparte nada, solo se suma.
+  const TIPOS_SOCIO = ['aporte', 'retiro', 'gasto', 'ajuste'];
+  const socioActivo = (id) => {
+    const s = db.prepare('SELECT id, nombre FROM socios WHERE id = ? AND activo = 1').get(Number(id) || 0);
+    if (!s) throw new ErrorUsuario('Ese socio no existe.', 404);
+    return s;
+  };
+
+  api.get('/socios', auth.requiere('socios.ver'), (req, res) => {
+    res.json(db.prepare('SELECT id, nombre FROM socios WHERE activo = 1 ORDER BY nombre COLLATE NOCASE').all());
+  });
+
+  api.post('/socios', auth.requiere('socios.gestionar'), (req, res) => {
+    const n = corto(req.body?.nombre, 'Escribe el nombre del socio.');
+    // Si ya existía y se había dado de baja, se reactiva y conserva su historial.
+    const r = db.prepare(`INSERT INTO socios (nombre) VALUES (?)
+      ON CONFLICT(nombre) DO UPDATE SET activo = 1 WHERE activo = 0`).run(n);
+    if (!r.changes) throw new ErrorUsuario('Ya hay un socio con ese nombre.', 409);
+    res.status(201).json(db.prepare('SELECT id, nombre FROM socios WHERE nombre = ?').get(n));
+  });
+
+  api.get('/socios/movimientos', auth.requiere('socios.ver'), (req, res) => {
+    const antes = Number(req.query.antes) || Number.MAX_SAFE_INTEGER;
+    const socio = req.query.socio === undefined ? null : Number(req.query.socio) || 0;
+    res.json(db.prepare(`
+      SELECT m.id, m.socio_id, s.nombre AS socio, m.tipo, m.monto, m.fecha, m.nota, u.nombre AS creado_por, m.creado_en, m.anulado_en
+      FROM movimientos_socio m JOIN socios s ON s.id = m.socio_id LEFT JOIN usuarios u ON u.id = m.creado_por
+      WHERE m.id < ? AND (? IS NULL OR m.socio_id = ?) ORDER BY m.id DESC LIMIT 50`).all(antes, socio, socio));
+  });
+
+  api.post('/socios/movimientos', auth.requiere('socios.gestionar'), (req, res) => {
+    const b = req.body ?? {};
+    if (!TIPOS_SOCIO.includes(b.tipo)) throw new ErrorUsuario('Solicitud inválida.');
+    // El ajuste lleva signo: positivo a favor del socio, negativo en contra.
+    const monto = b.tipo === 'ajuste'
+      ? entero(b.monto, -MAX_DINERO, MAX_DINERO, 'Revisa el monto.')
+      : entero(b.monto, 1, MAX_DINERO, 'Revisa el monto.');
+    if (monto === 0) throw new ErrorUsuario('Revisa el monto.');
+    const fecha = b.fecha === undefined ? Date.now() : entero(b.fecha, 0, Number.MAX_SAFE_INTEGER, 'Revisa la fecha.');
+    if (b.nota != null && typeof b.nota !== 'string') throw new ErrorUsuario('Solicitud inválida.');
+    const nota = b.nota?.trim() || null;
+    if (nota && nota.length > 500) throw new ErrorUsuario('La nota es muy larga (máximo 500 letras).');
+    const s = socioActivo(b.socio_id);
+    const id = db.prepare(`INSERT INTO movimientos_socio (socio_id, tipo, monto, fecha, nota, creado_por, creado_en)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`).run(s.id, b.tipo, monto, fecha, nota, req.usuario.id, Date.now()).lastInsertRowid;
+    res.status(201).json({ id });
+  });
+
+  // Igual que en el inventario: no se borra, se marca como anulado y el historial queda.
+  api.post('/socios/movimientos/:id/anular', auth.requiere('socios.gestionar'), (req, res) => {
+    const m = db.prepare('SELECT id FROM movimientos_socio WHERE id = ?').get(Number(req.params.id) || 0);
+    if (!m) throw new ErrorUsuario('Ese movimiento no existe.', 404);
+    db.prepare('UPDATE movimientos_socio SET anulado_en = ? WHERE id = ? AND anulado_en IS NULL').run(Date.now(), m.id);
+    res.json({ ok: true });
+  });
+
+  // Saldo neto = aportes - retiros + gastos pagados por él + ajustes (con su signo).
+  api.get('/socios/saldos', auth.requiere('socios.ver'), (req, res) => {
+    res.json(db.prepare(`
+      SELECT s.id, s.nombre,
+             COALESCE(SUM(CASE WHEN m.tipo = 'aporte' THEN m.monto END), 0) AS aportes,
+             COALESCE(SUM(CASE WHEN m.tipo = 'retiro' THEN m.monto END), 0) AS retiros,
+             COALESCE(SUM(CASE WHEN m.tipo = 'gasto' THEN m.monto END), 0) AS gastos,
+             COALESCE(SUM(CASE WHEN m.tipo = 'ajuste' AND m.monto > 0 THEN m.monto END), 0) AS ajustes_a_favor,
+             COALESCE(SUM(CASE WHEN m.tipo = 'ajuste' AND m.monto < 0 THEN -m.monto END), 0) AS ajustes_en_contra,
+             COALESCE(SUM(CASE WHEN m.tipo = 'retiro' THEN -m.monto ELSE m.monto END), 0) AS saldo
+      FROM socios s LEFT JOIN movimientos_socio m ON m.socio_id = s.id AND m.anulado_en IS NULL
+      WHERE s.activo = 1 GROUP BY s.id ORDER BY s.nombre COLLATE NOCASE`).all());
+  });
+
   api.use((req, res) => res.status(404).json({ error: 'No existe.' }));
 
   app.use((err, req, res, next) => {

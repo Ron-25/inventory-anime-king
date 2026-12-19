@@ -56,6 +56,24 @@ export function abrirDb(dirDatos) {
       foto TEXT PRIMARY KEY,
       vector BLOB NOT NULL
     ) STRICT;
+    -- Socios: cada movimiento se anota a mano tal cual; el saldo solo suma.
+    CREATE TABLE IF NOT EXISTS socios (
+      id INTEGER PRIMARY KEY,
+      nombre TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      activo INTEGER NOT NULL DEFAULT 1
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS movimientos_socio (
+      id INTEGER PRIMARY KEY,
+      socio_id INTEGER NOT NULL REFERENCES socios(id),
+      tipo TEXT NOT NULL CHECK (tipo IN ('aporte', 'retiro', 'gasto', 'ajuste')),
+      monto INTEGER NOT NULL CHECK (monto <> 0 AND (tipo = 'ajuste' OR monto > 0)), -- ajuste: + a favor, - en contra
+      fecha INTEGER NOT NULL,
+      nota TEXT,
+      creado_por INTEGER REFERENCES usuarios(id) ON DELETE SET NULL,
+      creado_en INTEGER NOT NULL,
+      anulado_en INTEGER
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS mov_socio ON movimientos_socio(socio_id, id);
   `);
   return db;
 }
