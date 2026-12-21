@@ -97,7 +97,72 @@ test('la ganancia resta costo y pérdidas, e ignora lo anulado', async () => {
   const { periodo, dias } = (await pedir('GET', `/api/resumen?desde=${desde}&dias=0,${desde},${Date.now() + 1000}`)).datos;
   assert.deepEqual(dias[1], { ventas: 7000, ganancia: 3000, perdidas: 1000, unidades: 3 });
   assert.equal((await pedir('GET', '/api/resumen?dias=1,x')).estado, 400);
-  assert.deepEqual(periodo, { ventas: 7000, costo: 3000, perdidas: 1000, unidades: 3, ganancia: 3000 });
+  assert.deepEqual(periodo, { ventas: 7000, costo: 3000, perdidas: 1000, unidades: 3, ganancia: 3000, gastos: 0, ganancia_neta: 3000 });
+});
+
+test('gastos generales: se anotan, se filtran, se anulan sin borrarse y bajan la ganancia neta', async () => {
+  const desde = Date.now();
+  const gasto = (o = {}) => pedir('POST', '/api/gastos', { uuid: u(), categoria: 'alquiler', monto: 50000, nota: 'Local', ...o });
+  const id = u();
+  const a = await gasto({ uuid: id });
+  assert.equal(a.estado, 201);
+  assert.deepEqual([a.datos.categoria, a.datos.monto, a.datos.nota, a.datos.creado_por, a.datos.anulado], ['alquiler', 50000, 'Local', 'ron', false]);
+  assert.equal((await gasto({ uuid: id })).datos.id, a.datos.id); // reintento no duplica
+  const envio = (await gasto({ categoria: 'envios', monto: 1500, nota: undefined })).datos;
+  const viejo = (await gasto({ categoria: 'servicios', monto: 900, fecha: desde - 86_400_000 })).datos;
+  for (const malo of [{ categoria: 'comida' }, { monto: 0 }, { monto: 1.5 }, { monto: '100' }, { fecha: 'ayer' }, { nota: 'x'.repeat(301) }, { uuid: 'x' }]) {
+    assert.equal((await gasto(malo)).estado, 400, JSON.stringify(malo).slice(0, 40));
+  }
+
+  const lista = async (q = '') => (await pedir('GET', `/api/gastos${q}`)).datos.map((g) => g.id);
+  assert.deepEqual(await lista(`?desde=${desde}`), [envio.id, a.datos.id]);
+  assert.deepEqual(await lista(`?desde=${desde}&categoria=envios`), [envio.id]);
+  assert.deepEqual(await lista(`?hasta=${desde}`), [viejo.id]);
+  assert.equal((await pedir('GET', '/api/gastos?categoria=comida')).estado, 400);
+  assert.equal((await pedir('GET', '/api/gastos?desde=x')).estado, 400);
+
+  const p = await crear();
+  await mover(p.id, 'venta', 2, 50000); // ganancia 2 * (50000 - 1000)
+  const resumen = async () => (await pedir('GET', `/api/resumen?desde=${desde}`)).datos.periodo;
+  assert.deepEqual([(await resumen()).gastos, (await resumen()).ganancia_neta], [51500, 98000 - 51500]);
+
+  assert.equal((await pedir('POST', `/api/gastos/${envio.id}/anular`)).estado, 200);
+  assert.equal((await pedir('POST', `/api/gastos/${envio.id}/anular`)).estado, 200);
+  assert.equal((await pedir('POST', '/api/gastos/999999/anular')).estado, 404);
+  const anulado = (await pedir('GET', `/api/gastos?categoria=envios&desde=${desde}`)).datos[0];
+  assert.equal(anulado.anulado, true);
+  assert.ok(anulado.anulado_en);
+  assert.deepEqual([(await resumen()).gastos, (await resumen()).ganancia_neta], [50000, 48000]);
+});
+
+test('gastos: ver y gestionar son permisos aparte', async () => {
+  const dueno = cookie;
+  await pedir('POST', '/api/roles', { nombre: 'Contable', permisos: ['gastos.ver'] });
+  const rol = (await pedir('GET', '/api/roles')).datos.roles.find((r) => r.nombre === 'Contable');
+  await pedir('POST', '/api/usuarios', { nombre: 'eva', clave: 'eva-de-prueba', rol_id: rol.id });
+  const eva = (await pedir('POST', '/api/entrar', { usuario: 'eva', clave: 'eva-de-prueba' }, { cookie: '' })).headers.get('set-cookie').split(';')[0];
+  const nuevo = () => pedir('POST', '/api/gastos', { uuid: u(), categoria: 'otro', monto: 100 });
+  const g = (await nuevo()).datos;
+  try {
+    cookie = eva;
+    assert.equal((await pedir('GET', '/api/gastos')).estado, 200);
+    assert.equal((await nuevo()).estado, 403);
+    assert.equal((await pedir('POST', `/api/gastos/${g.id}/anular`)).estado, 403);
+    cookie = dueno;
+    // gestionar incluye ver
+    await pedir('PUT', `/api/roles/${rol.id}`, { nombre: 'Contable', permisos: ['gastos.gestionar'] });
+    assert.deepEqual((await pedir('GET', '/api/roles')).datos.roles.find((r) => r.id === rol.id).permisos, ['gastos.ver', 'gastos.gestionar']);
+    cookie = eva;
+    assert.equal((await nuevo()).estado, 201);
+    assert.equal((await pedir('POST', `/api/gastos/${g.id}/anular`)).estado, 200);
+    cookie = dueno;
+    await pedir('PUT', `/api/roles/${rol.id}`, { nombre: 'Contable', permisos: [] });
+    cookie = eva;
+    assert.equal((await pedir('GET', '/api/gastos')).estado, 403);
+    assert.equal((await pedir('GET', '/api/resumen')).estado, 403);
+  } finally {
+    cookie = dueno;
+  }
 });
 
 test('fotos: acepta imágenes reales, rechaza lo demás y borra la anterior', async () => {

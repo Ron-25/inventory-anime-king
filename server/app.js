@@ -349,6 +349,58 @@ export function crearApp({ db, dirDatos, seguro = true, proxy = false, moneda = 
     res.json({ ok: true });
   });
 
+  // ---------- gastos generales ----------
+  const CATEGORIAS = ['alquiler', 'envios', 'servicios', 'otro'];
+  const fecha = (v, mensaje) => {
+    const n = Number(v);
+    if (!Number.isSafeInteger(n) || n < 0) throw new ErrorUsuario(mensaje);
+    return n;
+  };
+  const SELECT_GASTO = `SELECT g.id, g.fecha, g.categoria, g.monto, g.nota, g.creado_en, g.anulado, g.anulado_en, u.nombre AS creado_por
+    FROM gastos_generales g LEFT JOIN usuarios u ON u.id = g.creado_por`;
+  const leerGasto = db.prepare(`${SELECT_GASTO} WHERE g.id = ?`);
+  const gasto = (id) => {
+    const g = leerGasto.get(Number(id) || 0);
+    if (!g) throw new ErrorUsuario('Ese gasto no existe.', 404);
+    return { ...g, anulado: !!g.anulado };
+  };
+
+  api.get('/gastos', auth.requiere('gastos.ver'), (req, res) => {
+    const q = req.query;
+    const desde = q.desde ? fecha(q.desde, 'Revisa la fecha inicial.') : 0;
+    const hasta = q.hasta ? fecha(q.hasta, 'Revisa la fecha final.') : Number.MAX_SAFE_INTEGER;
+    const categoria = q.categoria || null;
+    if (categoria && !CATEGORIAS.includes(categoria)) throw new ErrorUsuario('Esa categoría no existe.');
+    res.json(db.prepare(`${SELECT_GASTO}
+      WHERE g.fecha >= ? AND g.fecha < ? AND (? IS NULL OR g.categoria = ?)
+      ORDER BY g.fecha DESC, g.id DESC LIMIT 500`).all(desde, hasta, categoria, categoria).map((g) => ({ ...g, anulado: !!g.anulado })));
+  });
+
+  api.post('/gastos', auth.requiere('gastos.gestionar'), (req, res) => {
+    const b = req.body ?? {};
+    const id = uuid(b.uuid);
+    if (!CATEGORIAS.includes(b.categoria)) throw new ErrorUsuario('Elige una categoría.');
+    const monto = entero(b.monto, 1, MAX_DINERO, 'Revisa el monto.');
+    const nota = b.nota == null ? '' : typeof b.nota === 'string' ? b.nota.trim() : null;
+    if (nota === null || nota.length > 300) throw new ErrorUsuario('La nota puede tener máximo 300 letras.');
+    const ahora = Date.now();
+    const f = b.fecha == null ? ahora : entero(b.fecha, 0, Number.MAX_SAFE_INTEGER, 'Revisa la fecha.');
+    const gid = db.transaction(() => {
+      // Si el celular reintenta por mala señal, no se anota dos veces.
+      const previo = db.prepare('SELECT id FROM gastos_generales WHERE uuid = ?').get(id);
+      if (previo) return previo.id;
+      return db.prepare(`INSERT INTO gastos_generales (uuid, fecha, categoria, monto, nota, creado_por, creado_en)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`).run(id, f, b.categoria, monto, nota, req.usuario.id, ahora).lastInsertRowid;
+    })();
+    res.status(201).json(gasto(gid));
+  });
+
+  api.post('/gastos/:id/anular', auth.requiere('gastos.gestionar'), (req, res) => {
+    const g = gasto(req.params.id);
+    if (!g.anulado) db.prepare('UPDATE gastos_generales SET anulado = 1, anulado_en = ? WHERE id = ? AND anulado = 0').run(Date.now(), g.id);
+    res.json({ ok: true });
+  });
+
   // ---------- ganancias ----------
   api.get('/resumen', auth.requiere('ganancias.ver'), (req, res) => {
     const desde = Number(req.query.desde) || 0; // lo calcula el celular, con su hora local
@@ -377,7 +429,9 @@ export function crearApp({ db, dirDatos, seguro = true, proxy = false, moneda = 
              COALESCE(SUM(CASE WHEN tipo = 'venta' THEN cantidad END), 0) AS unidades
       FROM movimientos WHERE anulado_en IS NULL AND creado_en >= ? AND creado_en < ?`);
     const dias = marcas.slice(1).map((fin, i) => porDia.get(marcas[i], fin));
-    res.json({ dias, periodo: { ...periodo, ganancia: periodo.ventas - periodo.costo - periodo.perdidas }, inventario, mejores });
+    const gastos = db.prepare('SELECT COALESCE(SUM(monto), 0) FROM gastos_generales WHERE anulado = 0 AND fecha >= ?').pluck().get(desde);
+    const ganancia = periodo.ventas - periodo.costo - periodo.perdidas;
+    res.json({ dias, periodo: { ...periodo, ganancia, gastos, ganancia_neta: ganancia - gastos }, inventario, mejores });
   });
 
   api.use((req, res) => res.status(404).json({ error: 'No existe.' }));

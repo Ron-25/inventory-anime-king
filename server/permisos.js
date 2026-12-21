@@ -10,6 +10,8 @@ export const PERMISOS = [
   { id: 'productos.eliminar', grupo: 'Productos', nombre: 'Eliminar productos', incluye: ['productos.editar'] },
   { id: 'costos.ver', grupo: 'Dinero', nombre: 'Ver cuánto costó cada producto' },
   { id: 'ganancias.ver', grupo: 'Dinero', nombre: 'Ver las ganancias', incluye: ['costos.ver'] },
+  { id: 'gastos.ver', grupo: 'Dinero', nombre: 'Ver los gastos generales', nota: 'Alquiler, envíos, servicios...' },
+  { id: 'gastos.gestionar', grupo: 'Dinero', nombre: 'Anotar y anular gastos generales', incluye: ['gastos.ver'] },
 ];
 const IDS = PERMISOS.map((p) => p.id);
 export const TODOS = IDS;
