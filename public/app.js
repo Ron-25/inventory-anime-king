@@ -40,6 +40,7 @@ const ICONOS = {
   nuevo: 'M12 5v14M5 12h14',
   movimientos: 'M7 4v16M3 8l4-4 4 4M17 20V4M13 16l4 4 4-4',
   ganancias: 'M3 17l6-6 4 4 8-9M15 6h6v6',
+  finanzas: 'M3 21h18M5 10h14M12 3l8 5H4zM6 10v8M10 10v8M14 10v8M18 10v8',
   camara: 'M4 8.5h3l1.8-2.5h6.4L17 8.5h3V19H4zM12 16.5a3.2 3.2 0 100-6.4 3.2 3.2 0 000 6.4z',
   equipo: 'M9 11a3.5 3.5 0 100-7 3.5 3.5 0 000 7zM2.5 20a6.5 6.5 0 0113 0M16 4.3a3.5 3.5 0 010 6.4M18.5 14.6a6.5 6.5 0 013 5.4',
 };
@@ -89,7 +90,7 @@ async function revisarPermisos() {
     if (JSON.stringify(nuevo) === JSON.stringify(yo)) return;
     yo = nuevo;
     document.querySelectorAll('dialog').forEach((d) => d.close());
-    await abrir({ ganancias: puede('ganancias.ver'), equipo: yo.dueno }[vista] === false ? 'inventario' : vista);
+    await abrir({ ganancias: puede('ganancias.ver'), finanzas: puede('ganancias.ver'), equipo: yo.dueno }[vista] === false ? 'inventario' : vista);
   } catch { /* se intenta de nuevo la próxima vez */ }
 }
 
@@ -151,11 +152,12 @@ async function abrir(cual) {
     h('img', { src: '/logo.webp', width: 554, height: 140, alt: '' }),
     tab('inventario', 'Inventario'),
     puede('productos.crear') && h('button', { class: 'nuevo', onclick: nuevoProducto }, icono(ICONOS.nuevo), 'Nuevo'),
-    tab('movimientos', 'Movimientos'), puede('ganancias.ver') && tab('ganancias', 'Ganancias'), yo.dueno && tab('equipo', 'Equipo'));
+    tab('movimientos', 'Movimientos'), puede('ganancias.ver') && tab('ganancias', 'Ganancias'),
+    puede('ganancias.ver') && tab('finanzas', 'Finanzas'), yo.dueno && tab('equipo', 'Equipo'));
   raiz.replaceChildren(main, nav);
   scrollTo(0, 0);
   try {
-    const contenido = await { inventario: verInventario, movimientos: verMovimientos, ganancias: verGanancias, equipo: verEquipo }[cual]();
+    const contenido = await { inventario: verInventario, movimientos: verMovimientos, ganancias: verGanancias, finanzas: verFinanzas, equipo: verEquipo }[cual]();
     if (mio === turno && main.isConnected) main.append(...contenido);
   } catch (e) {
     if (mio === turno && main.isConnected) {
@@ -849,6 +851,106 @@ async function verGanancias() {
             h('div', { class: 'der' }, m.ganancia < 0 ? menos(-m.ganancia) : plata(m.ganancia)))))
           : h('p', { class: 'suave' }, 'Cuando vendas algo, aquí verás qué productos te dejan más.')),
   ];
+}
+
+// ---------- finanzas: todo el dinero en un solo lugar ----------
+const CATEGORIAS_GASTO = { alquiler: 'Alquiler', envios: 'Envíos', servicios: 'Servicios', otro: 'Otro' };
+const ICONO_GASTO = 'M4 6h16v12H4zM4 10h16M8 15h3';
+
+// La sección de socios es opcional: si el servidor aún no la tiene (o no hay permiso), simplemente no se muestra.
+async function saldosSocios() {
+  try {
+    const r = await api('GET', '/socios/saldos');
+    const lista = Array.isArray(r) ? r : Array.isArray(r?.saldos) ? r.saldos : Array.isArray(r?.socios) ? r.socios : null;
+    if (!lista) return null;
+    const filas = lista.map((s) => ({ nombre: s?.nombre ?? s?.socio, saldo: Number(s?.saldo ?? s?.monto) }))
+      .filter((s) => typeof s.nombre === 'string' && Number.isFinite(s.saldo));
+    return filas.length === lista.length ? filas : null;
+  } catch { return null; }
+}
+
+async function verFinanzas() {
+  const desde = inicioDe(periodo);
+  const hoyFin = new Date(); hoyFin.setHours(0, 0, 0, 0); hoyFin.setDate(hoyFin.getDate() + 1);
+  const [r, gastos, socios] = await Promise.all([
+    api('GET', `/resumen?desde=${desde}&dias=${desde},${Math.max(desde, hoyFin.getTime())}`),
+    puede('gastos.ver') ? api('GET', `/gastos?desde=${desde}`) : null,
+    saldosSocios(),
+  ]);
+  const t = r.periodo;
+  const cuando = { hoy: 'hoy', semana: 'esta semana', mes: 'este mes', todo: 'en total' }[periodo];
+  const menos = (c) => `${c ? '−' : ''}${plata(c)}`;
+  const kpi = (clase, dibujo, texto, valor, nota) =>
+    h('div', { class: `kpi ${clase}` }, icono(dibujo), h('dt', {}, texto), h('dd', {}, valor, h('br'), h('small', {}, nota)));
+  const neta = t.ganancia_neta ?? t.ganancia - (t.gastos ?? 0);
+  const fechaCorta = (ms) => new Date(ms).toLocaleDateString('es', { day: 'numeric', month: 'short', year: 'numeric' });
+  const vivos = gastos?.filter((g) => !g.anulado) ?? [];
+
+  return [
+    h('h1', {}, 'Finanzas'),
+    h('section', { class: 'tarjeta' },
+      h('div', { class: 'titulo' }, h('h2', {}, 'Resultado del negocio'),
+        h('div', { class: 'opciones', role: 'group', 'aria-label': 'Periodo' }, Object.entries(PERIODOS).map(([id, texto]) =>
+          h('button', { 'aria-pressed': String(id === periodo), onclick: () => { periodo = id; abrir('finanzas'); } }, texto)))),
+      h('dl', { class: 'kpis' },
+        kpi('', ICONOS.ganancias, `Ganancia neta ${cuando}`, h('span', { class: neta < 0 ? 'pierde' : '' }, neta < 0 ? menos(-neta) : plata(neta)), 'después de todo'),
+        kpi('c2', 'M6 8h12l1 12H5zM9 8V7a3 3 0 016 0v1', 'Ventas', plata(t.ventas), `${t.unidades} ${t.unidades === 1 ? 'producto' : 'productos'}`),
+        kpi('c3', ICONO_GASTO, 'Gastos generales', plata(t.gastos ?? 0), 'alquiler, envíos...'),
+        kpi('c4', 'M12 4l9 16H3zM12 10v4M12 17h.01', 'Pérdidas', plata(t.perdidas), 'dañado o regalado'))),
+    h('section', { class: 'tarjeta' }, h('h2', {}, 'Cómo se llega a la ganancia'),
+      h('dl', { class: 'leyenda' },
+        h('div', { class: 'fila' }, h('dt', {}, 'Ventas'), h('dd', {}, plata(t.ventas))),
+        h('div', { class: 'fila' }, h('dt', {}, 'Costo de lo vendido'), h('dd', {}, menos(t.costo))),
+        h('div', { class: 'fila' }, h('dt', {}, 'Pérdidas'), h('dd', {}, menos(t.perdidas))),
+        h('div', { class: 'fila' }, h('dt', {}, 'Gastos generales'), h('dd', {}, menos(t.gastos ?? 0))),
+        h('div', { class: 'fila' }, h('dt', {}, h('strong', {}, 'Ganancia neta')),
+          h('dd', { class: neta < 0 ? 'pierde' : 'gana' }, neta < 0 ? menos(-neta) : plata(neta))))),
+    gastos && h('section', { class: 'tarjeta' },
+      h('div', { class: 'titulo' }, h('h2', {}, 'Gastos generales'),
+        puede('gastos.gestionar') && h('button', { class: 'boton', onclick: nuevoGasto }, 'Anotar gasto')),
+      vivos.length
+        ? h('ul', { class: 'lista' }, vivos.map((g) => h('li', {}, h('div', { class: 'mini' }, icono(ICONO_GASTO)),
+          h('div', {}, h('strong', {}, CATEGORIAS_GASTO[g.categoria] ?? g.categoria, g.nota && ` · ${g.nota}`),
+            h('small', { class: 'suave' }, `${fechaCorta(g.fecha)}${g.creado_por ? ` · ${g.creado_por}` : ''}`)),
+          h('div', { class: 'der' }, plata(g.monto)))))
+        : h('p', { class: 'suave' }, `No hay gastos anotados ${cuando}.`)),
+    socios && h('section', { class: 'tarjeta' }, h('h2', {}, 'Saldos de socios'),
+      socios.length
+        ? h('dl', { class: 'leyenda' }, socios.map((s) => h('div', { class: 'fila' }, h('dt', {}, s.nombre),
+          h('dd', { class: s.saldo < 0 ? 'pierde' : '' }, s.saldo < 0 ? menos(-s.saldo) : plata(s.saldo)))))
+        : h('p', { class: 'suave' }, 'Todavía no hay socios.')),
+  ].filter(Boolean);
+}
+
+function nuevoGasto() {
+  const id = uuid(); // el mismo en cada reintento, para no anotarlo dos veces
+  const error = h('p', { class: 'error', role: 'alert' });
+  const boton = h('button', { class: 'boton' }, 'Guardar gasto');
+  const categoria = h('select', { required: true }, Object.entries(CATEGORIAS_GASTO).map(([v, t]) => h('option', { value: v }, t)));
+  const monto = h('input', { required: true, inputmode: 'decimal', autocomplete: 'off', placeholder: '0' });
+  const hoy = new Date();
+  const fecha = h('input', { type: 'date', required: true,
+    value: `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, '0')}-${String(hoy.getDate()).padStart(2, '0')}` });
+  const nota = h('input', { maxlength: 300, autocomplete: 'off', placeholder: 'Opcional' });
+  const d = hoja('Anotar gasto', h('form', { onsubmit: (e) => {
+    e.preventDefault();
+    enviar(boton, error, async () => {
+      const m = aCentavos(monto.value);
+      if (!m) throw new Error('Revisa el monto.');
+      const [a, mes, dia] = fecha.value.split('-').map(Number);
+      const f = new Date(a, mes - 1, dia);
+      if (!a || Number.isNaN(f.getTime())) throw new Error('Revisa la fecha.');
+      // Si es hoy, guarda la hora actual; si es otro día, el mediodía de ese día.
+      const esHoy = f.toDateString() === new Date().toDateString();
+      if (!esHoy) f.setHours(12);
+      await api('POST', '/gastos', { uuid: id, categoria: categoria.value, monto: m, nota: nota.value, fecha: esHoy ? Date.now() : f.getTime() });
+      d.close();
+      avisar(`Gasto anotado: ${plata(m)}`);
+      await abrir('finanzas');
+    });
+  } },
+    h('label', {}, 'Categoría', categoria), h('label', {}, 'Monto', monto), h('label', {}, 'Fecha', fecha), h('label', {}, 'Nota', nota),
+    error, boton));
 }
 
 const pieSesion = () => h('div', { class: 'pie seccion' }, h('span', { class: 'suave' }, `Entraste como ${yo.nombre}`),
