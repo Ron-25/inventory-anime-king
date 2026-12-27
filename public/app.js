@@ -1044,6 +1044,104 @@ function hojaCondiciones(gente) {
     })));
 }
 
+// Un día con su interruptor y sus horas. "toca" lo deja prendido; "propuesta" son las horas que salen escritas.
+function filaDia(texto, toca, propuesta, anteriores, alCambiar) {
+  const aHora = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+  const aMinutos = (v) => { const [a, b] = v.split(':').map(Number); return a * 60 + b; };
+  const previas = [...anteriores];
+  const entra = h('input', { type: 'time', 'aria-label': `${texto}: entra`, value: aHora(propuesta?.[0] ?? 540), oninput: alCambiar });
+  const sale = h('input', { type: 'time', 'aria-label': `${texto}: sale`, value: aHora(propuesta?.[1] ?? 1020), oninput: alCambiar });
+  const horas = h('div', { class: 'dos', hidden: !toca }, entra, sale);
+  const activo = h('input', { type: 'checkbox', role: 'switch', checked: !!toca, onchange: () => {
+    // Un día nuevo copia las horas del anterior que trabaja, para no escribirlas cada vez.
+    const previo = previas.findLast((f) => f.activo.checked);
+    if (activo.checked && !propuesta && previo) { entra.value = previo.entra.value; sale.value = previo.sale.value; }
+    horas.hidden = !activo.checked;
+    alCambiar();
+  } });
+  // [entra, sale] en minutos, o null si no están bien.
+  const leer = () => (!entra.value || !sale.value || entra.value === sale.value ? null : [aMinutos(entra.value), aMinutos(sale.value)]);
+  return { activo, entra, sale, leer, el: h('div', { class: 'dia-turno' }, h('label', { class: 'permiso' }, h('span', {}, texto), activo), horas) };
+}
+
+// Carga de una vez los días que alguien ya trabajó, quincena por quincena.
+function hojaPasadas(gente) {
+  const personas = gente.filter((g) => g.activo);
+  const error = h('p', { class: 'error', role: 'alert' });
+  const boton = h('button', { class: 'boton' }, 'Guardar horas');
+  const quien = h('select', { required: true, onchange: () => cargar() }, personas.map((g) => h('option', { value: g.id }, g.nombre)));
+  const cual = h('select', { onchange: () => cargar() }, Array.from({ length: 12 }, (_, i) => {
+    const [a, b] = fechasDe('quincena', -i);
+    return h('option', { value: -i }, `Del ${a.getDate()} al ${new Date(b - 43200000).getDate()} de ${a.toLocaleDateString('es', { month: 'long', year: 'numeric' })}`);
+  }));
+  const caja = h('div', {});
+  const cuenta = h('p', { class: 'nota suave', role: 'status' });
+  let filas = [];
+  let pedido = 0;
+  const marcadas = () => filas.filter((f) => f.activo.checked);
+  function calcular() {
+    const minutos = marcadas().reduce((n, f) => n + (f.leer() ? largo(f.leer()) : 0), 0);
+    cuenta.textContent = minutos ? `${enDias(marcadas().length)}, ${enHoras(minutos * 60000)} en total.` : '';
+    boton.disabled = !marcadas().length;
+  }
+  async function cargar() {
+    const mio = ++pedido;
+    error.textContent = '';
+    filas = [];
+    calcular();
+    caja.replaceChildren(h('p', { class: 'suave' }, 'Cargando…'));
+    const g = personas.find((p) => p.id === Number(quien.value));
+    const [a, b] = fechasDe('quincena', Number(cual.value));
+    let turnos;
+    try {
+      ({ turnos } = await api('GET', `/asistencia?desde=${+a}&hasta=${+b}`));
+    } catch (e) { if (mio === pedido) { caja.replaceChildren(); error.textContent = e.message; } return; }
+    if (mio !== pedido) return;
+    const partes = [];
+    for (const f = new Date(a); f < b && f <= new Date(); f.setDate(f.getDate() + 1)) {
+      const dia = +f;
+      const texto = mayuscula(f.toLocaleDateString('es', { weekday: 'long', day: 'numeric' }));
+      const ya = turnos.filter((t) => t.usuario_id === g.id && medianoche(t.entrada) === dia);
+      if (ya.length) { // lo que ya está anotado se corrige aparte, aquí no se duplica
+        partes.push(h('div', { class: 'dia-turno ya' }, h('span', {}, texto), h('small', { class: 'suave' }, ya.map(horasTurno).join(', '))));
+        continue;
+      }
+      // Las horas de su turno de ese día; si es anterior al primero que se configuró, usa ese.
+      const propuesta = turnoDe(g, dia) ?? g.condiciones[0]?.semana[f.getDay()];
+      const fila = { dia, texto, propuesta, ...filaDia(texto, null, propuesta, filas, () => calcular()) };
+      filas.push(fila);
+      partes.push(fila.el);
+    }
+    const conTurno = filas.filter((f) => f.propuesta);
+    caja.replaceChildren(
+      ...(conTurno.length ? [h('button', { type: 'button', class: 'enlace', onclick: () => {
+        for (const f of conTurno) if (!f.activo.checked) f.activo.click();
+      } }, 'Marcar todos los días de su turno')] : []),
+      h('fieldset', {}, h('legend', {}, 'Días que trabajó'), h('div', {}, partes)));
+    calcular();
+  }
+  const d = hoja('Agregar horas pasadas', h('form', { onsubmit: (e) => {
+    e.preventDefault();
+    enviar(boton, error, async () => {
+      const turnos = marcadas().map((f) => {
+        const horas = f.leer();
+        if (!horas) throw new Error(`Revisa las horas del ${f.texto.toLowerCase()}.`);
+        const entrada = enMinuto(f.dia, horas[0]);
+        const salida = enMinuto(f.dia, horas[0] + largo(horas));
+        if (salida > Date.now()) throw new Error(`El ${f.texto.toLowerCase()} todavía no termina. Déjalo sin marcar.`);
+        return { entrada, salida };
+      });
+      await api('POST', '/asistencia/turnos/varios', { usuario_id: Number(quien.value), turnos });
+      d.close();
+      avisar(`${turnos.length === 1 ? 'Turno agregado' : `${turnos.length} turnos agregados`}: ${quien.selectedOptions[0].textContent}`);
+      rango = 'quincena';
+      salto = Number(cual.value);
+      await abrir('asistencia');
+    });
+  } }, h('label', {}, 'Quién', quien), h('label', {}, 'Quincena', cual), caja, cuenta, error, boton));
+  cargar();
+}
+
 function hojaCondicion(g) {
   const c = g.condiciones.at(-1);
   const error = h('p', { class: 'error', role: 'alert' });
@@ -1052,29 +1150,15 @@ function hojaCondicion(g) {
   const hoy = medianoche(Date.now());
   const aFecha = (ms) => { const f = new Date(ms); return `${f.getFullYear()}-${String(f.getMonth() + 1).padStart(2, '0')}-${String(f.getDate()).padStart(2, '0')}`; };
   const desde = h('input', { type: 'date', required: true, max: aFecha(hoy), value: aFecha(hoy) });
-  const aHora = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
-  const aMinutos = (t) => { const [a, b] = t.split(':').map(Number); return a * 60 + b; };
   const cuenta = h('p', { class: 'nota suave', role: 'status' });
-  const filas = DIAS.map(([texto, n]) => {
-    const toca = c?.semana[n];
-    const entra = h('input', { type: 'time', 'aria-label': `${texto}: entra`, value: aHora(toca?.[0] ?? 540), oninput: () => calcular() });
-    const sale = h('input', { type: 'time', 'aria-label': `${texto}: sale`, value: aHora(toca?.[1] ?? 1020), oninput: () => calcular() });
-    const horas = h('div', { class: 'dos', hidden: !toca }, entra, sale);
-    const activo = h('input', { type: 'checkbox', role: 'switch', checked: !!toca, onchange: () => {
-      // Un día nuevo copia las horas del anterior que trabaja, para no escribirlas siete veces.
-      const previo = filas.slice(0, filas.findIndex((f) => f.n === n)).findLast((f) => f.activo.checked);
-      if (activo.checked && !toca && previo) { entra.value = previo.entra.value; sale.value = previo.sale.value; }
-      horas.hidden = !activo.checked;
-      calcular();
-    } });
-    return { n, activo, entra, sale, el: h('div', { class: 'dia-turno' }, h('label', { class: 'permiso' }, h('span', {}, texto), activo), horas) };
-  });
+  const filas = [];
+  for (const [texto, n] of DIAS) filas.push({ n, ...filaDia(texto, c?.semana[n], c?.semana[n], filas, () => calcular()) });
   function leerSemana() {
     const semana = Array(7).fill(null);
     for (const f of filas) {
       if (!f.activo.checked) continue;
-      if (!f.entra.value || !f.sale.value || f.entra.value === f.sale.value) return null;
-      semana[f.n] = [aMinutos(f.entra.value), aMinutos(f.sale.value)];
+      if (!f.leer()) return null;
+      semana[f.n] = f.leer();
     }
     return semana;
   }
@@ -1239,7 +1323,8 @@ async function verAsistencia() {
       h('button', { type: 'button', 'aria-label': 'Siguiente', disabled: salto >= 0, onclick: () => mover(rango, salto + 1) }, '›')));
   const verQr = puede('asistencia.qr') && h('button', { class: 'boton claro', onclick: () => hoja('Marca tu asistencia', pantallaQr()) }, 'Mostrar el QR de la tienda');
   const partes = [h('h1', {}, 'Asistencia'), miTurno, verQr,
-    puede('pagos.gestionar') && gente.some((g) => g.activo) && h('button', { class: 'boton claro', onclick: () => hojaCondiciones(gente) }, 'Turnos y pago por hora'), controles];
+    puede('pagos.gestionar') && gente.some((g) => g.activo) && h('button', { class: 'boton claro', onclick: () => hojaCondiciones(gente) }, 'Turnos y pago por hora'),
+    todos && gente.some((g) => g.activo) && h('button', { class: 'boton claro', onclick: () => hojaPasadas(gente) }, 'Agregar horas pasadas'), controles];
 
   if (!todos) {
     partes.push(h('section', { class: 'tarjeta' }, turnos.length

@@ -342,6 +342,23 @@ test('asistencia: cada quien marca lo suyo y el dueño lleva la de todos', async
   assert.equal((await pedir('GET', '/api/asistencia?desde=0&hasta=9999999999999')).estado, 400);
   assert.equal((await pedir('GET', '/api/asistencia')).estado, 400);
 
+  // Horas pasadas: entran todas o ninguna.
+  const varios = (turnos) => pedir('POST', '/api/asistencia/turnos/varios', { usuario_id: ids.mia, turnos });
+  const cuantos = async () => (await lista()).turnos.length;
+  const habia = await cuantos();
+  const lejos = base - 200 * H;
+  assert.equal((await varios([])).estado, 400);
+  assert.equal((await varios([{ entrada: lejos, salida: null }])).estado, 400);
+  const cruzado = await varios([{ entrada: lejos, salida: lejos + 8 * H }, { entrada: lejos + 2 * H, salida: lejos + 9 * H }]);
+  assert.equal(cruzado.estado, 409);
+  assert.match(cruzado.datos.error, /^Día 2/);
+  assert.equal(await cuantos(), habia);
+  assert.equal((await varios([{ entrada: lejos, salida: lejos + 8 * H }, { entrada: lejos + 24 * H, salida: lejos + 32 * H }])).estado, 201);
+  assert.equal(await cuantos(), habia + 2);
+  cookie = galleta.mia;
+  assert.equal((await varios([{ entrada: lejos + 48 * H, salida: lejos + 50 * H }])).estado, 403);
+  cookie = dueno;
+
   // Turnos y pago por hora: un aumento no cambia lo ya trabajado.
   const semana = [null, [540, 1020], [540, 1020], null, null, null, [1320, 360]];
   const poner = (o) => pedir('PUT', `/api/asistencia/condiciones/${ids.mia}`, { desde: Date.now() - H, pago_hora: 350, semana, ...o });

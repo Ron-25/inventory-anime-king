@@ -315,6 +315,7 @@ legend + * { clear: both; }
 .total-pago { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 12px; }
 .condiciones { margin: 12px -18px 0; }
 .dia-turno + .dia-turno { border-top: 1px solid #d3dfdb; }
+.dia-turno.ya { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 54px; font-weight: 600; }
 .dia-turno .dos { padding-bottom: 12px; }
 .qr { display: grid; justify-items: center; gap: 14px; margin-top: 8px; text-align: center; }
 .qr img { width: min(100%, 60dvh, 480px); height: auto; aspect-ratio: 1; border-radius: 16px; }

@@ -573,6 +573,25 @@ export function crearApp({ db, dirDatos, seguro = true, proxy = false, moneda = 
     db.prepare('INSERT INTO turnos (usuario_id, entrada, salida, anotado_por) VALUES (?, ?, ?, ?)').run(u.id, t.entrada, t.salida, req.usuario.id);
     res.status(201).json({ ok: true });
   });
+  // Varios días ya trabajados de una vez: se guardan todos o ninguno.
+  api.post('/asistencia/turnos/varios', (req, res) => {
+    const u = colaborador(req.body?.usuario_id);
+    const lista = req.body.turnos;
+    if (!Array.isArray(lista) || !lista.length || lista.length > 31) throw new ErrorUsuario('Marca al menos un día.');
+    db.transaction(() => {
+      lista.forEach((b, i) => {
+        try {
+          const t = horario(b, u.id);
+          if (t.salida === null) throw new ErrorUsuario('Falta la hora de salida.');
+          db.prepare('INSERT INTO turnos (usuario_id, entrada, salida, anotado_por) VALUES (?, ?, ?, ?)').run(u.id, t.entrada, t.salida, req.usuario.id);
+        } catch (e) {
+          if (e instanceof ErrorUsuario) throw new ErrorUsuario(`Día ${i + 1} de los que marcaste: ${e.message}`, e.estado);
+          throw e;
+        }
+      });
+    })();
+    res.status(201).json({ ok: true });
+  });
   api.put('/asistencia/turnos/:id', (req, res) => {
     const { id, usuario_id } = leerTurno(req.params.id);
     const t = horario(req.body, usuario_id, id);

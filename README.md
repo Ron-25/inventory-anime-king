@@ -58,6 +58,7 @@ El código vence a los 45 segundos o menos, así que una foto guardada no sirve.
 
 - El dueño ve a todos por día, semana, quincena (1 al 15 y 16 a fin de mes) o mes, con días y horas. Puede marcar por alguien, agregar un turno o corregirlo, y queda anotado quién lo hizo.
 - En **Turnos y pago por hora** se ponen los días, las horas y cuánto gana cada quien. Con eso la app avisa quién llegó tarde (más de 10 minutos) o no vino.
+- En **Agregar horas pasadas** se carga de una vez lo que alguien ya trabajó en una quincena.
 - **A pagar** = horas marcadas × pago por hora, por minuto trabajado. Si cambia el pago, lo trabajado antes de la fecha elegida no se altera. No se resta de Ganancias ni de Finanzas.
 - El pago solo lo ve el dueño o quien tenga el permiso **Turnos y pago por hora**.
 - Otro rol puede llevar la asistencia con el permiso **Llevar la asistencia de todos**. Sin él, cada quien ve y marca solo lo suyo.
