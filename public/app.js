@@ -41,6 +41,7 @@ const ICONOS = {
   movimientos: 'M7 4v16M3 8l4-4 4 4M17 20V4M13 16l4 4 4-4',
   ganancias: 'M3 17l6-6 4 4 8-9M15 6h6v6',
   camara: 'M4 8.5h3l1.8-2.5h6.4L17 8.5h3V19H4zM12 16.5a3.2 3.2 0 100-6.4 3.2 3.2 0 000 6.4z',
+  asistencia: 'M12 21a9 9 0 100-18 9 9 0 000 18zM12 7v5l3.5 2',
   equipo: 'M9 11a3.5 3.5 0 100-7 3.5 3.5 0 000 7zM2.5 20a6.5 6.5 0 0113 0M16 4.3a3.5 3.5 0 010 6.4M18.5 14.6a6.5 6.5 0 013 5.4',
 };
 
@@ -135,27 +136,31 @@ function pantallaEntrar() {
       e.preventDefault();
       enviar(boton, error, async () => {
         yo = await api('POST', '/entrar', { usuario: u.value, clave: c.value });
-        await abrir('inventario');
+        await inicio();
       });
     } }, h('label', {}, 'Usuario', u), h('label', {}, 'Contraseña', c), error, boton)));
 }
 
 // ---------- estructura ----------
 let turno = 0;
+// La cuenta de la pantalla de la tienda solo muestra el QR.
+const soloQr = () => yo.permisos.length === 1 && puede('asistencia.qr');
 async function abrir(cual) {
+  if (soloQr()) cual = 'asistencia';
   vista = cual;
   const mio = ++turno;
   const main = h('main', {}, h('header', { class: 'tope' }, h('img', { src: '/logo.webp', width: 554, height: 140, alt: 'Anime King' })));
   const tab = (id, texto) => h('button', { 'aria-current': vista === id && 'page', onclick: () => abrir(id) }, icono(ICONOS[id]), texto);
   const nav = h('nav', { class: 'nav', 'aria-label': 'Secciones' },
     h('img', { src: '/logo.webp', width: 554, height: 140, alt: '' }),
-    tab('inventario', 'Inventario'),
+    !soloQr() && tab('inventario', 'Inventario'),
     puede('productos.crear') && h('button', { class: 'nuevo', onclick: nuevoProducto }, icono(ICONOS.nuevo), 'Nuevo'),
-    tab('movimientos', 'Movimientos'), puede('ganancias.ver') && tab('ganancias', 'Ganancias'), yo.dueno && tab('equipo', 'Equipo'));
+    !soloQr() && tab('movimientos', 'Movimientos'), puede('ganancias.ver') && tab('ganancias', 'Ganancias'),
+    tab('asistencia', 'Asistencia'), yo.dueno && tab('equipo', 'Equipo'));
   raiz.replaceChildren(main, nav);
   scrollTo(0, 0);
   try {
-    const contenido = await { inventario: verInventario, movimientos: verMovimientos, ganancias: verGanancias, equipo: verEquipo }[cual]();
+    const contenido = await { inventario: verInventario, movimientos: verMovimientos, ganancias: verGanancias, asistencia: verAsistencia, equipo: verEquipo }[cual]();
     if (mio === turno && main.isConnected) main.append(...contenido);
   } catch (e) {
     if (mio === turno && main.isConnected) {
@@ -854,6 +859,251 @@ async function verGanancias() {
 const pieSesion = () => h('div', { class: 'pie seccion' }, h('span', { class: 'suave' }, `Entraste como ${yo.nombre}`),
   h('button', { class: 'enlace', onclick: async () => { try { await api('POST', '/salir'); pantallaEntrar(); } catch (e) { avisar(e.message); } } }, 'Salir'));
 
+// ---------- asistencia ----------
+const RANGOS = { dia: 'Día', semana: 'Semana', mes: 'Mes' };
+let rango = 'dia';
+let salto = 0; // 0 es hoy, esta semana o este mes; -1 el anterior
+function fechasDe(tipo, n) {
+  const a = new Date();
+  a.setHours(0, 0, 0, 0);
+  if (tipo === 'semana') a.setDate(a.getDate() - ((a.getDay() + 6) % 7) + 7 * n); // desde el lunes
+  else if (tipo === 'mes') a.setMonth(a.getMonth() + n, 1);
+  else a.setDate(a.getDate() + n);
+  const b = new Date(a);
+  if (tipo === 'mes') b.setMonth(b.getMonth() + 1);
+  else b.setDate(b.getDate() + (tipo === 'semana' ? 7 : 1));
+  return [a, b];
+}
+const mayuscula = (t) => t[0].toUpperCase() + t.slice(1);
+function nombreRango(tipo, n, [a, b]) {
+  if (n === 0) return { dia: 'Hoy', semana: 'Esta semana', mes: 'Este mes' }[tipo];
+  if (tipo === 'mes') return mayuscula(a.toLocaleDateString('es', { month: 'long', year: 'numeric' }));
+  if (tipo === 'dia') return n === -1 ? 'Ayer' : mayuscula(a.toLocaleDateString('es', { weekday: 'long', day: 'numeric', month: 'long' }));
+  const ultimo = new Date(b);
+  ultimo.setDate(ultimo.getDate() - 1);
+  const corta = (f) => f.toLocaleDateString('es', { day: 'numeric', month: 'short' });
+  return `${corta(a)} al ${corta(ultimo)}`;
+}
+const horaDe = (ms) => new Date(ms).toLocaleTimeString('es', { hour: 'numeric', minute: '2-digit' });
+const diaDe = (ms) => mayuscula(new Date(ms).toLocaleDateString('es', { weekday: 'long', day: 'numeric', month: 'short' }));
+const duracion = (t, ahora) => (t.salida ?? (t.en_curso ? ahora : t.entrada)) - t.entrada; // una salida olvidada no suma
+const enHoras = (ms) => {
+  const m = Math.floor(ms / 60000);
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`;
+};
+const sumar = (turnos, ahora) => turnos.reduce((n, t) => n + duracion(t, ahora), 0);
+const contarDias = (turnos) => new Set(turnos.map((t) => new Date(t.entrada).toDateString())).size;
+const enDias = (n) => `${n} ${n === 1 ? 'día' : 'días'}`;
+const chapaTurno = (t) => (t.salida !== null ? null : h('span', { class: `chapa ${t.en_curso ? '' : 'perdida'}` }, t.en_curso ? 'Trabajando' : 'Falta la salida'));
+const horasTurno = (t) => (t.salida !== null ? `${horaDe(t.entrada)} a ${horaDe(t.salida)}` : `Entró ${horaDe(t.entrada)}`);
+
+const listaTurnos = (turnos, ahora, corregir) => h('ul', { class: 'lista turnos' }, turnos.toReversed().map((t) => h('li', {},
+  h('div', {}, h('strong', {}, diaDe(t.entrada)), h('small', { class: 'suave' }, horasTurno(t)),
+    t.anotado_por && h('small', { class: 'suave' }, `Anotado por ${t.anotado_por}`), chapaTurno(t)),
+  h('div', { class: 'der' }, t.salida !== null || t.en_curso ? enHoras(duracion(t, ahora)) : '',
+    corregir && h('button', { type: 'button', class: 'enlace', 'aria-label': `Corregir el turno del ${diaDe(t.entrada)}`, onclick: () => corregir(t) }, 'Corregir')))));
+
+// Dibuja el QR y lo renueva solo mientras esté a la vista.
+function pantallaQr() {
+  const img = h('img', { alt: 'Código QR para marcar asistencia', width: 320, height: 320 });
+  const nota = h('p', { class: 'suave', role: 'status' }, 'Cargando el código…');
+  img.hidden = true;
+  let candado, enlace;
+  async function renovar() {
+    try {
+      const { svg } = await api('GET', `/asistencia/qr?origen=${encodeURIComponent(location.origin)}`);
+      if (enlace) URL.revokeObjectURL(enlace);
+      img.src = enlace = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+      img.hidden = false;
+      nota.textContent = 'El código cambia solo cada pocos segundos.';
+      // Que la pantalla de la tienda no se apague.
+      if (!candado || candado.released) candado = await navigator.wakeLock?.request('screen').catch(() => null);
+    } catch (e) {
+      img.hidden = true; // uno vencido solo confundiría
+      nota.textContent = e.message;
+    }
+    setTimeout(() => {
+      if (img.isConnected) return renovar();
+      if (enlace) URL.revokeObjectURL(enlace);
+      candado?.release().catch(() => {});
+    }, 8000);
+  }
+  renovar();
+  return h('div', { class: 'qr' }, h('p', {}, 'Escanéalo con tu celular al llegar y al irte.'), img, nota);
+}
+
+let lectorQr;
+const cargarLector = () => (lectorQr ??= new Promise((bien, mal) => {
+  document.head.append(h('script', { src: '/jsqr.js', onload: () => bien(window.jsQR), onerror: () => { lectorQr = null; mal(new Error('No se pudo abrir el lector. Prueba otra vez.')); } }));
+}));
+const codigoDe = (texto) => texto.match(/#qr=([\w-]{22})$/)?.[1];
+
+function escanearQr(tipo) {
+  let flujo = null;
+  const error = h('p', { class: 'error', role: 'alert' });
+  const video = h('video', { autoplay: true, muted: true, playsinline: true, 'aria-hidden': 'true' });
+  video.muted = true;
+  const zona = h('div', {}, h('div', { class: 'visor' }, video, h('div', { class: 'cuadro' }), h('p', { class: 'pista' }, 'Apunta al QR de la tienda')));
+  const d = hoja(`Marcar ${tipo}`, zona, error);
+  d.classList.add('camara');
+  d.addEventListener('close', () => flujo?.getTracks().forEach((t) => t.stop()));
+  const lienzo = h('canvas');
+  const ctx = lienzo.getContext('2d', { willReadFrequently: true });
+  let malo; // un código rechazado no se manda otra vez
+
+  async function leer(jsQR) {
+    if (!d.open) return;
+    if (video.videoWidth) {
+      const k = Math.min(1, 640 / Math.max(video.videoWidth, video.videoHeight));
+      lienzo.width = Math.round(video.videoWidth * k);
+      lienzo.height = Math.round(video.videoHeight * k);
+      ctx.drawImage(video, 0, 0, lienzo.width, lienzo.height);
+      const r = jsQR(ctx.getImageData(0, 0, lienzo.width, lienzo.height).data, lienzo.width, lienzo.height, { inversionAttempts: 'dontInvert' });
+      const codigo = r && codigoDe(r.data);
+      if (r?.data && !codigo) error.textContent = 'Ese no es el QR de la tienda.';
+      if (codigo && codigo !== malo) {
+        error.textContent = '';
+        try {
+          await marcar(tipo, null, codigo);
+          return d.close();
+        } catch (e) { malo = codigo; error.textContent = e.message; }
+      }
+    }
+    setTimeout(() => leer(jsQR), 150);
+  }
+  (async () => {
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) throw new Error('sin camara');
+      flujo = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 } }, audio: false });
+      if (!d.open) return flujo.getTracks().forEach((t) => t.stop());
+      video.srcObject = flujo;
+    } catch {
+      return zona.replaceChildren(h('div', { class: 'vacio' }, icono(ICONOS.camara),
+        h('p', {}, 'No se pudo usar la cámara aquí. Dale permiso, o abre la cámara normal del celular, apunta al QR y toca el enlace.')));
+    }
+    try { leer(await cargarLector()); } catch (e) { error.textContent = e.message; }
+  })();
+}
+
+// Quien escanea con la cámara normal llega con el código en la dirección. Se quita de ahí apenas se lee.
+let codigoPendiente;
+function tomarCodigo() {
+  codigoPendiente = codigoDe(location.hash) ?? codigoPendiente;
+  if (location.hash.startsWith('#qr=')) history.replaceState(null, '', location.pathname);
+}
+async function inicio() {
+  if (!codigoPendiente) return abrir('inventario');
+  const codigo = codigoPendiente;
+  codigoPendiente = null;
+  await abrir('asistencia');
+  if (yo.dueno || soloQr()) return;
+  try {
+    const [a, b] = fechasDe('dia', 0);
+    const { mio, ahora } = await api('GET', `/asistencia?desde=${+a}&hasta=${+b}`);
+    // Escanear dos veces seguidas al llegar no debe marcar la salida.
+    if (mio && ahora - mio.entrada < 5 * 60000) return avisar(`Tu entrada ya está marcada: ${horaDe(mio.entrada)}`);
+    await marcar(mio ? 'salida' : 'entrada', null, codigo);
+  } catch (e) { avisar(e.message); }
+}
+tomarCodigo();
+addEventListener('hashchange', () => { tomarCodigo(); if (codigoPendiente && raiz.querySelector('main')) inicio(); });
+
+async function verAsistencia() {
+  if (soloQr()) return [h('section', { class: 'tarjeta' }, h('h1', {}, 'Marca tu asistencia'), pantallaQr()), pieSesion()];
+  const todos = puede('asistencia.todos');
+  if (!todos && rango === 'dia') rango = 'semana';
+  const fechas = fechasDe(rango, salto);
+  const { ahora, gente, turnos, mio } = await api('GET', `/asistencia?desde=${+fechas[0]}&hasta=${+fechas[1]}`);
+  const mover = (tipo, n) => { rango = tipo; salto = n; abrir('asistencia'); };
+  const boton = h('button', { class: 'boton', onclick: () => escanearQr(mio ? 'salida' : 'entrada') }, mio ? 'Marcar salida' : 'Marcar entrada');
+  const miTurno = !yo.dueno && h('section', { class: 'tarjeta marcar' }, h('h2', {}, mio ? 'Estás trabajando' : 'Tu turno'),
+    h('p', { class: 'suave' }, mio ? `Entraste a las ${horaDe(mio.entrada)}. Llevas ${enHoras(ahora - mio.entrada)}.` : 'Al llegar, escanea el QR de la tienda. La hora se anota sola.'), boton);
+  const controles = h('section', { class: 'tarjeta' },
+    h('div', { class: 'opciones', role: 'group', 'aria-label': 'Periodo' }, Object.entries(RANGOS).filter(([id]) => todos || id !== 'dia').map(([id, texto]) =>
+      h('button', { type: 'button', 'aria-pressed': String(id === rango), onclick: () => mover(id, 0) }, texto))),
+    h('div', { class: 'fechas' },
+      h('button', { type: 'button', 'aria-label': 'Anterior', onclick: () => mover(rango, salto - 1) }, '‹'),
+      h('h2', {}, nombreRango(rango, salto, fechas)),
+      h('button', { type: 'button', 'aria-label': 'Siguiente', disabled: salto >= 0, onclick: () => mover(rango, salto + 1) }, '›')));
+  const verQr = puede('asistencia.qr') && h('button', { class: 'boton claro', onclick: () => hoja('Marca tu asistencia', pantallaQr()) }, 'Mostrar el QR de la tienda');
+  const partes = [h('h1', {}, 'Asistencia'), miTurno, verQr, controles];
+
+  if (!todos) {
+    partes.push(h('section', { class: 'tarjeta' }, turnos.length
+      ? [h('p', { class: 'suave' }, `${enDias(contarDias(turnos))}, ${enHoras(sumar(turnos, ahora))} en total`), listaTurnos(turnos, ahora)]
+      : h('p', { class: 'suave' }, 'No hay turnos en estas fechas.')));
+  } else if (!gente.length) {
+    partes.push(h('div', { class: 'vacio tarjeta' }, h('p', {}, salto ? 'No hay turnos en estas fechas.' : 'Todavía no tienes colaboradores. Crea un usuario para cada uno y aquí llevas su asistencia.'),
+      yo.dueno && !salto && h('button', { class: 'boton', onclick: () => abrir('equipo') }, 'Ir a Equipo')));
+  } else {
+    const vinieron = new Set(turnos.map((t) => t.usuario_id)).size;
+    const trabajando = turnos.filter((t) => t.en_curso).length;
+    partes.push(
+      h('p', { class: 'suave' }, `${vinieron} de ${gente.length} con asistencia${trabajando ? `, ${trabajando} trabajando ahora` : ''}`),
+      h('ul', { class: 'tarjeta filas' }, gente.map((g) => {
+        const suyos = turnos.filter((t) => t.usuario_id === g.id);
+        const pendiente = suyos.find((t) => t.salida === null && !t.en_curso) ?? suyos.find((t) => t.en_curso);
+        const detalle = !suyos.length ? 'Sin marcar' : rango === 'dia' ? suyos.map(horasTurno).join(', ') : enDias(contarDias(suyos));
+        return h('li', {}, h('button', { onclick: () => hojaAsistencia(g, suyos, ahora, fechas) },
+          h('span', { class: `inicial ${suyos.length ? '' : 'ausente'}`, 'aria-hidden': 'true' }, g.nombre[0].toUpperCase()),
+          h('span', {}, h('strong', {}, g.nombre), h('small', { class: 'suave' }, detalle), pendiente && h('br'), pendiente && chapaTurno(pendiente)),
+          h('span', { class: 'horas' }, suyos.length ? enHoras(sumar(suyos, ahora)) : '', h('span', { class: 'flecha', 'aria-hidden': 'true' }, ' ›'))));
+      })));
+  }
+  return [...partes, !yo.dueno && pieSesion()].filter(Boolean);
+}
+
+async function marcar(tipo, persona, codigo) {
+  await api('POST', '/asistencia/marcar', { tipo, codigo, usuario_id: persona?.id });
+  avisar(`${tipo === 'entrada' ? 'Entrada' : 'Salida'} marcada${persona ? `: ${persona.nombre}` : ''}`);
+  await abrir('asistencia');
+}
+
+function hojaAsistencia(persona, turnos, ahora, [desde, hasta]) {
+  const error = h('p', { class: 'error', role: 'alert' });
+  const actual = persona.id !== yo.id && ahora >= +desde && ahora < +hasta; // lo propio va con el QR
+  const tipo = turnos.some((t) => t.en_curso) ? 'salida' : 'entrada';
+  const boton = h('button', { type: 'button', class: 'boton', onclick: () => enviar(boton, error, async () => { await marcar(tipo, persona); d.close(); }) }, `Marcar ${tipo} ahora`);
+  const editar = (t) => { d.close(); hojaTurno(persona, t, desde); };
+  const d = hoja(persona.nombre,
+    turnos.length
+      ? h('div', {}, h('p', { class: 'suave' }, `${enDias(contarDias(turnos))}, ${enHoras(sumar(turnos, ahora))} en total`), listaTurnos(turnos, ahora, editar))
+      : h('p', { class: 'suave' }, 'No hay turnos en estas fechas.'),
+    error,
+    persona.activo && h('div', { class: 'acciones' }, actual && boton,
+      h('button', { type: 'button', class: 'boton claro', onclick: () => editar(null) }, 'Agregar turno a mano')));
+}
+
+function hojaTurno(persona, turno, dia) {
+  // El campo trabaja en minutos y hora local; si no lo tocan, se manda la hora exacta que ya tenía.
+  const aCampo = (ms) => { const f = new Date(ms); return new Date(ms - f.getTimezoneOffset() * 60000).toISOString().slice(0, 16); };
+  const campo = (ms, obligatorio, propuesto = '') => h('input', { type: 'datetime-local', required: obligatorio, value: ms ? aCampo(ms) : propuesto });
+  const leer = (el, antes) => (!el.value ? null : antes && el.value === aCampo(antes) ? antes : new Date(el.value).getTime());
+  const error = h('p', { class: 'error', role: 'alert' });
+  const boton = h('button', { class: 'boton' }, turno ? 'Guardar cambios' : 'Agregar turno');
+  const entrada = campo(turno?.entrada, true, `${aCampo(+dia).slice(0, 10)}T09:00`);
+  const salida = campo(turno?.salida, false);
+  const d = hoja(turno ? `Corregir: ${persona.nombre}` : `Turno de ${persona.nombre}`, h('form', { onsubmit: (e) => {
+    e.preventDefault();
+    enviar(boton, error, async () => {
+      const datos = { usuario_id: persona.id, entrada: leer(entrada, turno?.entrada), salida: leer(salida, turno?.salida) };
+      await (turno ? api('PUT', `/asistencia/turnos/${turno.id}`, datos) : api('POST', '/asistencia/turnos', datos));
+      d.close();
+      avisar(turno ? 'Turno corregido' : 'Turno agregado');
+      await abrir('asistencia');
+    });
+  } },
+    h('label', {}, 'Entrada', entrada),
+    h('label', {}, 'Salida', salida, h('small', { class: 'suave' }, 'Déjala vacía si todavía no ha salido.')),
+    error, boton),
+    turno && delicado('Eliminar turno', 'Toca otra vez para eliminar', error, async () => {
+      await api('DELETE', `/asistencia/turnos/${turno.id}`);
+      d.close();
+      avisar('Turno eliminado');
+      await abrir('asistencia');
+    }));
+}
+
 // ---------- equipo: usuarios y roles ----------
 let parteEquipo = 'usuarios';
 async function verEquipo() {
@@ -965,13 +1215,13 @@ function hojaRol(rol, catalogo) {
 document.addEventListener('visibilitychange', () => {
   if (document.hidden || !raiz.querySelector('main')) return;
   revisarPermisos();
-  if (vista === 'inventario' && raiz.querySelector('main') && !document.querySelector('dialog')) refrescar().catch(() => {});
+  if (['inventario', 'asistencia'].includes(vista) && raiz.querySelector('main') && !document.querySelector('dialog')) refrescar().catch(() => {});
 });
 async function arrancar() {
   try {
     config = await api('GET', '/config');
     yo = await api('GET', '/yo');
-    await abrir('inventario');
+    await inicio();
   } catch (e) {
     if (!raiz.querySelector('.entrar')) {
       raiz.replaceChildren(h('div', { class: 'vacio' }, h('p', {}, e.message), h('button', { class: 'boton', onclick: arrancar }, 'Reintentar')));

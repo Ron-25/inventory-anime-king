@@ -201,6 +201,99 @@ test('cada permiso abre solo lo suyo y los cambios aplican de inmediato', async 
   assert.equal((await pedir('DELETE', `/api/roles/${caja.id}`)).estado, 200);
 });
 
+test('asistencia: cada quien marca lo suyo y el dueño lleva la de todos', async () => {
+  const dueno = cookie;
+  const H = 3600e3;
+  const ids = {}, galleta = {};
+  for (const nombre of ['mia', 'teo']) {
+    await pedir('POST', '/api/usuarios', { nombre, clave: `${nombre}-de-prueba`, rol_id: 2 });
+    galleta[nombre] = (await pedir('POST', '/api/entrar', { usuario: nombre, clave: `${nombre}-de-prueba` }, { cookie: '' })).headers.get('set-cookie').split(';')[0];
+    ids[nombre] = db.prepare('SELECT id FROM usuarios WHERE nombre = ?').pluck().get(nombre);
+  }
+  const lista = async () => (await pedir('GET', `/api/asistencia?desde=${Date.now() - 20 * 24 * H}&hasta=${Date.now() + H}`)).datos;
+  const marcar = async (tipo, usuario_id) => (await pedir('POST', '/api/asistencia/marcar', { tipo, usuario_id, codigo })).estado;
+  const leerQr = () => pedir('GET', '/api/asistencia/qr?origen=http://localhost:3000');
+  const nuevoCodigo = async () => {
+    const mia = cookie;
+    cookie = dueno;
+    const { url, svg } = (await leerQr()).datos;
+    cookie = mia;
+    assert.match(svg, /^<svg/);
+    return url.match(/^http:\/\/localhost:3000\/#qr=([\w-]{22})$/)[1];
+  };
+  let codigo;
+  const turno = (entrada, salida, usuario_id = ids.mia) => pedir('POST', '/api/asistencia/turnos', { usuario_id, entrada, salida });
+
+  cookie = galleta.mia;
+  assert.equal((await leerQr()).estado, 403);
+  assert.equal(await marcar('entrada'), 400); // sin QR no se marca
+  codigo = 'x'.repeat(22);
+  assert.equal(await marcar('entrada'), 400);
+  codigo = await nuevoCodigo();
+  const reloj = Date.now;
+  try {
+    Date.now = () => reloj() + 60_000; // una foto del QR un minuto después
+    assert.equal(await marcar('entrada'), 400);
+  } finally { Date.now = reloj; }
+  codigo = await nuevoCodigo();
+  assert.equal(await marcar('salida'), 409);
+  assert.equal(await marcar('entrada'), 201);
+  assert.equal(await marcar('entrada'), 409);
+  assert.ok((await lista()).mio);
+  assert.equal(await marcar('salida'), 201);
+  assert.equal((await lista()).mio, null);
+  assert.equal(await marcar('entrada', ids.teo), 403);
+  assert.equal((await turno(1, 2)).estado, 403);
+
+  cookie = dueno;
+  assert.equal(await marcar('entrada'), 404); // el dueño no marca
+  assert.equal(await marcar('entrada', ids.teo), 201);
+  let r = await lista();
+  assert.ok(!r.gente.some((g) => g.nombre === 'ron'));
+  assert.deepEqual(r.turnos.map((t) => [t.usuario_id, t.en_curso, t.anotado_por]), [[ids.mia, false, null], [ids.teo, true, 'ron']]);
+  cookie = galleta.mia;
+  r = await lista();
+  assert.deepEqual([r.gente.map((g) => g.nombre), r.turnos.length], [['mia'], 1]);
+
+  cookie = dueno;
+  const base = Date.now() - 72 * H;
+  assert.equal((await turno(base, base + 8 * H)).estado, 201);
+  assert.equal((await turno(base + 7 * H, base + 9 * H)).estado, 409);
+  assert.equal((await turno(base + 8 * H, base + 9 * H)).estado, 201);
+  assert.equal((await turno(base - H, base - 2 * H)).estado, 400);
+  assert.equal((await turno(base - 40 * H, base - H)).estado, 400);
+  assert.equal((await turno(Date.now(), Date.now() + H)).estado, 400);
+  assert.equal((await turno(Date.now() - H, null, ids.teo)).estado, 409);
+
+  // Una salida olvidada no impide marcar la entrada de otro día.
+  assert.equal((await turno(Date.now() - 20 * H, null)).estado, 201);
+  const olvidado = (await lista()).turnos.find((t) => t.salida === null && t.usuario_id === ids.mia);
+  assert.equal(olvidado.en_curso, false);
+  assert.equal(await marcar('entrada', ids.mia), 201);
+  const ruta = `/api/asistencia/turnos/${olvidado.id}`;
+  assert.equal((await pedir('PUT', ruta, { entrada: olvidado.entrada, salida: olvidado.entrada + 8 * H })).estado, 200);
+  assert.equal((await pedir('DELETE', ruta)).estado, 200);
+  assert.equal((await pedir('DELETE', ruta)).estado, 404);
+  assert.equal((await pedir('GET', '/api/asistencia?desde=0&hasta=9999999999999')).estado, 400);
+  assert.equal((await pedir('GET', '/api/asistencia')).estado, 400);
+
+  // La pantalla de la tienda muestra el QR, pero no es un colaborador.
+  assert.equal((await pedir('GET', '/api/asistencia/qr?origen=javascript:1')).estado, 400);
+  await pedir('POST', '/api/roles', { nombre: 'Pantalla', permisos: ['asistencia.qr'] });
+  const rol_id = db.prepare("SELECT id FROM roles WHERE nombre = 'Pantalla'").pluck().get();
+  await pedir('POST', '/api/usuarios', { nombre: 'tablet', clave: 'tablet-de-prueba', rol_id });
+  assert.ok(!(await lista()).gente.some((g) => g.nombre === 'tablet'));
+  cookie = (await pedir('POST', '/api/entrar', { usuario: 'tablet', clave: 'tablet-de-prueba' }, { cookie: '' })).headers.get('set-cookie').split(';')[0];
+  assert.equal((await leerQr()).estado, 200);
+  codigo = await nuevoCodigo();
+  assert.equal(await marcar('entrada'), 404);
+  cookie = dueno;
+
+  // Quien se va conserva sus turnos.
+  await pedir('DELETE', `/api/usuarios/${ids.teo}`);
+  assert.equal((await lista()).gente.find((g) => g.nombre === 'teo').activo, false);
+});
+
 test('una base de la versión anterior se convierte sin perder usuarios, sesiones ni historial', () => {
   const vieja = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-'));
   const d = abrirDb(vieja);

@@ -58,7 +58,8 @@ main { max-width: 1080px; margin: 0 auto; padding: 0 14px calc(var(--nav) + 16px
 .nav svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
 .nav .nuevo { background: var(--lima); }
 .nav [aria-current] { background: var(--bosque); color: #fff; }
-@media (max-width: 400px) { .nav button { font-size: .7rem; } }
+@media (max-width: 400px) { .nav { grid-auto-columns: auto; } .nav button { font-size: .7rem; } }
+@media (max-width: 350px) { .nav button { font-size: .62rem; } }
 @media (min-width: 960px) {
   :root { --nav: 24px; }
   #app:has(.nav) { padding-left: 250px; }
@@ -296,6 +297,19 @@ legend + * { clear: both; }
 .permiso input:checked::before { transform: translateX(20px); }
 .anulado strong, .anulado .monto { text-decoration: line-through; opacity: .65; }
 .dia-caja { display: grid; gap: 16px; }
+
+/* Asistencia */
+.marcar { display: grid; gap: 12px; }
+.fechas { display: grid; grid-template-columns: 48px 1fr 48px; align-items: center; gap: 8px; margin-top: 14px; text-align: center; }
+.fechas button { height: 48px; border-radius: 50%; background: var(--gris); font-size: 1.6rem; line-height: 1; }
+.fechas button:disabled { opacity: .35; cursor: default; }
+.turnos li { grid-template-columns: 1fr auto; }
+.turnos small { display: block; }
+.horas { display: flex; align-items: center; gap: 8px; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.inicial.ausente { background: var(--gris); color: var(--tinta-2); }
+.acciones { display: grid; gap: 10px; margin-top: 16px; }
+.qr { display: grid; justify-items: center; gap: 14px; margin-top: 8px; text-align: center; }
+.qr img { width: min(100%, 60dvh, 480px); height: auto; aspect-ratio: 1; border-radius: 16px; }
 
 #aviso {
   position: fixed; z-index: 20; inset: auto 12px calc(var(--nav) + 4px); margin: 0 auto; max-width: 456px;

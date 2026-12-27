@@ -56,6 +56,16 @@ export function abrirDb(dirDatos) {
       foto TEXT PRIMARY KEY,
       vector BLOB NOT NULL
     ) STRICT;
+    -- Asistencia: cada fila es un turno. Sin salida, sigue trabajando o se le olvidó marcarla.
+    CREATE TABLE IF NOT EXISTS turnos (
+      id INTEGER PRIMARY KEY,
+      usuario_id INTEGER NOT NULL REFERENCES usuarios(id),
+      entrada INTEGER NOT NULL,
+      salida INTEGER CHECK (salida >= entrada),
+      anotado_por INTEGER REFERENCES usuarios(id) -- quién lo marcó o corrigió, si no fue la propia persona
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS turnos_fecha ON turnos(entrada);
+    CREATE INDEX IF NOT EXISTS turnos_usuario ON turnos(usuario_id, entrada);
   `);
   return db;
 }

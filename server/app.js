@@ -1,15 +1,20 @@
 import express from 'express';
 import sharp from 'sharp';
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import QRCode from 'qrcode';
 import { cifrarClave, crearAuth } from './auth.js';
-import { PERMISOS, TODOS, limpiarPermisos } from './permisos.js';
+import { PERMISOS, SOLO_QR, TODOS, limpiarPermisos } from './permisos.js';
 
 const PUBLICO = path.join(path.dirname(fileURLToPath(import.meta.url)), '../public');
+const LECTOR_QR = createRequire(import.meta.url).resolve('jsqr/dist/jsQR.js');
 const MAX_DINERO = 1e10; // centavos
 const MAX_CANTIDAD = 100_000;
+const HORA = 60 * 60 * 1000;
+const TURNO_ABIERTO = 16 * HORA; // pasado este tiempo sin salida, se entiende que se olvidó marcarla
 
 class ErrorUsuario extends Error {
   constructor(mensaje, estado = 400) { super(mensaje); this.estado = estado; }
@@ -56,6 +61,7 @@ export function crearApp({ db, dirDatos, seguro = true, proxy = false, moneda = 
   app.use('/fotos', auth.exigir, express.static(dirFotos, { index: false, immutable: true, maxAge: '1y',
     setHeaders: (res) => res.set('Cache-Control', 'private, max-age=31536000, immutable') }));
   app.use('/fuentes', express.static(path.join(PUBLICO, 'fuentes'), { immutable: true, maxAge: '1y' }));
+  app.get('/jsqr.js', (req, res) => res.sendFile(LECTOR_QR, { maxAge: '1d' }));
   app.use(express.static(PUBLICO, { setHeaders: (res) => res.set('Cache-Control', 'no-cache') }));
 
   const api = express.Router();
@@ -378,6 +384,117 @@ export function crearApp({ db, dirDatos, seguro = true, proxy = false, moneda = 
       FROM movimientos WHERE anulado_en IS NULL AND creado_en >= ? AND creado_en < ?`);
     const dias = marcas.slice(1).map((fin, i) => porDia.get(marcas[i], fin));
     res.json({ dias, periodo: { ...periodo, ganancia: periodo.ventas - periodo.costo - periodo.perdidas }, inventario, mejores });
+  });
+
+  // ---------- asistencia ----------
+  // El QR de la tienda cambia cada 15 segundos y sirve máximo 45: una foto guardada ya no funciona.
+  const PASO_QR = 15_000;
+  const secretoQr = randomBytes(32); // nuevo en cada arranque; la pantalla pide otro código sola
+  const codigoQr = (paso) => createHmac('sha256', secretoQr).update(String(paso)).digest('base64url').slice(0, 22);
+  function revisarQr(codigo) {
+    const paso = Math.floor(Date.now() / PASO_QR);
+    const dado = Buffer.from(typeof codigo === 'string' ? codigo : '');
+    const vale = [0, 1, 2].some((n) => { const c = Buffer.from(codigoQr(paso - n)); return c.length === dado.length && timingSafeEqual(c, dado); });
+    if (!vale) throw new ErrorUsuario(codigo ? 'Ese código ya venció. Escanea el que se ve ahora en la tienda.' : 'Escanea el QR de la tienda para marcar.');
+  }
+  api.get('/asistencia/qr', auth.requiere('asistencia.qr'), async (req, res) => {
+    const origen = String(req.query.origen ?? '');
+    if (!/^https?:\/\/[\w.:[\]-]{1,200}$/.test(origen)) throw new ErrorUsuario('Solicitud inválida.');
+    // Lleva la dirección de la app: también funciona con la cámara normal del celular.
+    const url = `${origen}/#qr=${codigoQr(Math.floor(Date.now() / PASO_QR))}`;
+    res.json({ url, svg: await QRCode.toString(url, { type: 'svg', margin: 2, errorCorrectionLevel: 'M' }) });
+  });
+
+  // El dueño y la pantalla del QR no marcan: la lista es de los colaboradores.
+  const colaborador = (id) => {
+    const u = db.prepare('SELECT u.id FROM usuarios u JOIN roles r ON r.id = u.rol_id WHERE u.id = ? AND u.activo = 1 AND r.dueno = 0 AND r.permisos <> ?').get(Number(id) || 0, SOLO_QR);
+    if (!u) throw new ErrorUsuario('Ese colaborador no está en la lista.', 404);
+    return u;
+  };
+  const turnoAbierto = db.prepare('SELECT id, entrada FROM turnos WHERE usuario_id = ? AND salida IS NULL AND entrada > ? ORDER BY entrada DESC LIMIT 1');
+
+  api.get('/asistencia', (req, res) => {
+    const ahora = Date.now();
+    const desde = Number(req.query.desde), hasta = Number(req.query.hasta); // los calcula el celular, con su hora local
+    if (!Number.isSafeInteger(desde) || !Number.isSafeInteger(hasta) || hasta <= desde || hasta - desde > 32 * 24 * HORA) {
+      throw new ErrorUsuario('Solicitud inválida.');
+    }
+    const solo = req.puede('asistencia.todos') ? null : req.usuario.id;
+    // Un turno cuenta el día en que empezó. Si alguien entró anoche y sigue, también sale hoy.
+    const turnos = db.prepare(`
+      SELECT t.id, t.usuario_id, t.entrada, t.salida, a.nombre AS anotado_por
+      FROM turnos t LEFT JOIN usuarios a ON a.id = t.anotado_por
+      WHERE (@solo IS NULL OR t.usuario_id = @solo)
+        AND ((t.entrada >= @desde AND t.entrada < @hasta)
+          OR (t.salida IS NULL AND t.entrada > @limite AND @ahora >= @desde AND @ahora < @hasta))
+      ORDER BY t.entrada`).all({ solo, desde, hasta, ahora, limite: ahora - TURNO_ABIERTO })
+      .map((t) => ({ ...t, en_curso: t.salida === null && t.entrada > ahora - TURNO_ABIERTO }));
+    // Quien ya no trabaja aquí sale solo en las fechas en que sí vino.
+    const conTurnos = new Set(turnos.map((t) => t.usuario_id));
+    const gente = db.prepare(`SELECT u.id, u.nombre, (u.activo = 1 AND r.dueno = 0 AND r.permisos <> ?) AS activo
+      FROM usuarios u LEFT JOIN roles r ON r.id = u.rol_id
+      WHERE ? IS NULL OR u.id = ? ORDER BY u.nombre COLLATE NOCASE`).all(SOLO_QR, solo, solo)
+      .filter((u) => u.activo || conTurnos.has(u.id)).map((u) => ({ ...u, activo: !!u.activo }));
+    res.json({ ahora, gente, turnos, mio: turnoAbierto.get(req.usuario.id, ahora - TURNO_ABIERTO) ?? null });
+  });
+
+  // La hora la pone el servidor: cambiar el reloj del celular no sirve de nada.
+  api.post('/asistencia/marcar', (req, res) => {
+    const { tipo, codigo, usuario_id = req.usuario.id } = req.body ?? {};
+    if (!['entrada', 'salida'].includes(tipo)) throw new ErrorUsuario('Solicitud inválida.');
+    const ajeno = usuario_id !== req.usuario.id;
+    if (ajeno && !req.puede('asistencia.todos')) throw new ErrorUsuario('Tu rol no tiene permiso para esto.', 403);
+    const u = colaborador(usuario_id);
+    if (!ajeno) revisarQr(codigo); // lo propio siempre se marca desde la tienda
+    const ahora = Date.now();
+    db.transaction(() => {
+      const abierto = turnoAbierto.get(u.id, ahora - TURNO_ABIERTO);
+      if (tipo === 'entrada') {
+        if (abierto) throw new ErrorUsuario('La entrada ya estaba marcada.', 409);
+        db.prepare('INSERT INTO turnos (usuario_id, entrada, anotado_por) VALUES (?, ?, ?)').run(u.id, ahora, ajeno ? req.usuario.id : null);
+      } else {
+        if (!abierto) throw new ErrorUsuario('No hay una entrada abierta para marcar la salida.', 409);
+        db.prepare('UPDATE turnos SET salida = ?, anotado_por = COALESCE(?, anotado_por) WHERE id = ?').run(ahora, ajeno ? req.usuario.id : null, abierto.id);
+      }
+    })();
+    res.status(201).json({ ok: true });
+  });
+
+  api.use('/asistencia/turnos', auth.requiere('asistencia.todos'));
+  const leerTurno = (id) => {
+    const t = db.prepare('SELECT * FROM turnos WHERE id = ?').get(Number(id) || 0);
+    if (!t) throw new ErrorUsuario('Ese turno ya no existe.', 404);
+    return t;
+  };
+  function horario(b, usuario_id, id = 0) {
+    const ahora = Date.now();
+    const entrada = entero(b?.entrada, 1, ahora, 'Revisa la hora de entrada: no puede ser futura.');
+    const salida = b.salida === null ? null : entero(b.salida, 1, ahora, 'Revisa la hora de salida: no puede ser futura.');
+    if (salida !== null && salida <= entrada) throw new ErrorUsuario('La salida debe ser después de la entrada.');
+    if (salida - entrada > 24 * HORA) throw new ErrorUsuario('Un turno no puede durar más de 24 horas.');
+    // Un turno en curso ocupa hasta ahora; uno sin salida olvidada, solo su hora de entrada.
+    const fin = (t) => t.salida ?? (t.entrada > ahora - TURNO_ABIERTO ? ahora + 1 : t.entrada + 1);
+    const nuevo = { entrada, salida };
+    const choca = db.prepare('SELECT entrada, salida FROM turnos WHERE usuario_id = ? AND id <> ?').all(usuario_id, id)
+      .some((t) => t.entrada < fin(nuevo) && fin(t) > entrada);
+    if (choca) throw new ErrorUsuario('Se cruza con otro turno de esta persona.', 409);
+    return nuevo;
+  }
+  api.post('/asistencia/turnos', (req, res) => {
+    const u = colaborador(req.body?.usuario_id);
+    const t = horario(req.body, u.id);
+    db.prepare('INSERT INTO turnos (usuario_id, entrada, salida, anotado_por) VALUES (?, ?, ?, ?)').run(u.id, t.entrada, t.salida, req.usuario.id);
+    res.status(201).json({ ok: true });
+  });
+  api.put('/asistencia/turnos/:id', (req, res) => {
+    const { id, usuario_id } = leerTurno(req.params.id);
+    const t = horario(req.body, usuario_id, id);
+    db.prepare('UPDATE turnos SET entrada = ?, salida = ?, anotado_por = ? WHERE id = ?').run(t.entrada, t.salida, req.usuario.id, id);
+    res.json({ ok: true });
+  });
+  api.delete('/asistencia/turnos/:id', (req, res) => {
+    db.prepare('DELETE FROM turnos WHERE id = ?').run(leerTurno(req.params.id).id);
+    res.json({ ok: true });
   });
 
   api.use((req, res) => res.status(404).json({ error: 'No existe.' }));

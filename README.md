@@ -45,6 +45,22 @@ Lo demás se maneja en la app, en **Equipo** (solo lo ve el dueño):
 
 El rol Dueño puede todo y no se puede modificar. La lista de permisos está en `server/permisos.js`.
 
+## Asistencia
+
+En la tienda se muestra un QR que cambia cada 15 segundos. Cada colaborador entra con su usuario, toca **Marcar entrada** o **Marcar salida** y lo escanea (también sirve la cámara normal del celular). La hora la pone el servidor.
+
+Para la pantalla de la tienda (tablet, computadora o celular viejo):
+
+1. En **Equipo**, crea un rol **Pantalla** con un solo permiso: **Mostrar el QR de la tienda**.
+2. Crea un usuario con ese rol y entra con él en ese aparato. Solo verá el QR y no sale en la lista de asistencia. La sesión dura 30 días.
+
+El código vence a los 45 segundos o menos, así que una foto guardada no sirve. No des ese permiso a quien marca asistencia: podría ver el QR desde su casa.
+
+- El dueño ve a todos por día, semana o mes, con días y horas. Puede marcar por alguien, agregar un turno o corregirlo, y queda anotado quién lo hizo.
+- Otro rol puede hacer lo mismo con el permiso **Llevar la asistencia de todos**. Sin él, cada quien ve y marca solo lo suyo.
+- Si alguien olvida la salida, a las 16 horas el turno queda como **Falta la salida** y no suma horas hasta corregirlo.
+- Un turno cuenta el día en que empezó, aunque termine después de medianoche.
+
 ## Buscar con foto
 
 En Productos, el botón de la cámara junto al buscador abre la cámara: pones el producto dentro del cuadro, tocas el botón y la app te dice cuál es. Si no está segura, te muestra los más parecidos para que elijas.

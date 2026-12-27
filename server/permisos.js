@@ -10,9 +10,13 @@ export const PERMISOS = [
   { id: 'productos.eliminar', grupo: 'Productos', nombre: 'Eliminar productos', incluye: ['productos.editar'] },
   { id: 'costos.ver', grupo: 'Dinero', nombre: 'Ver cuánto costó cada producto' },
   { id: 'ganancias.ver', grupo: 'Dinero', nombre: 'Ver las ganancias', incluye: ['costos.ver'] },
+  { id: 'asistencia.todos', grupo: 'Asistencia', nombre: 'Llevar la asistencia de todos', nota: 'Ver, marcar y corregir. Sin esto, cada quien marca solo la suya' },
+  { id: 'asistencia.qr', grupo: 'Asistencia', nombre: 'Mostrar el QR de la tienda', nota: 'Solo para la pantalla de la tienda: quien lo ve puede marcar desde cualquier lugar' },
 ];
 const IDS = PERMISOS.map((p) => p.id);
 export const TODOS = IDS;
+// Un rol con solo este permiso es la pantalla de la tienda, no una persona.
+export const SOLO_QR = JSON.stringify(['asistencia.qr']);
 export const EMPLEADO = ['ventas.crear', 'entradas.crear', 'perdidas.crear', 'movimientos.anular', 'productos.crear', 'productos.editar', 'costos.ver'];
 
 // Deja solo permisos que existen, agrega los que hacen falta y los ordena. Devuelve null si no es una lista válida.
