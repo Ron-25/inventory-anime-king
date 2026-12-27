@@ -483,12 +483,27 @@ export function crearApp({ db, dirDatos, seguro = true, proxy = false, moneda = 
           OR (t.salida IS NULL AND t.entrada > @limite AND @ahora >= @desde AND @ahora < @hasta))
       ORDER BY t.entrada`).all({ solo, desde, hasta, ahora, limite: ahora - TURNO_ABIERTO })
       .map((t) => ({ ...t, en_curso: t.salida === null && t.entrada > ahora - TURNO_ABIERTO }));
+    const verPagos = req.puede('pagos.gestionar');
+    const condiciones = new Map();
+    for (const c of db.prepare('SELECT * FROM condiciones WHERE ? IS NULL OR usuario_id = ? ORDER BY desde').all(solo, solo)) {
+      if (!condiciones.has(c.usuario_id)) condiciones.set(c.usuario_id, []);
+      condiciones.get(c.usuario_id).push({ desde: c.desde, semana: JSON.parse(c.semana), ...(verPagos && { pago_hora: c.pago_hora }) });
+    }
+    if (verPagos) {
+      for (const t of turnos) {
+        // Vale el pago de la fecha del turno; lo anterior al primer pago anotado usa ese primero.
+        const con = (condiciones.get(t.usuario_id) ?? []).filter((c) => c.pago_hora);
+        const hora = (con.findLast((c) => c.desde <= t.entrada) ?? con[0])?.pago_hora;
+        const minutos = Math.floor(((t.salida ?? (t.en_curso ? ahora : t.entrada)) - t.entrada) / 60_000);
+        t.pago = hora ? Math.round((minutos * hora) / 60) : null;
+      }
+    }
     // Quien ya no trabaja aquí sale solo en las fechas en que sí vino.
     const conTurnos = new Set(turnos.map((t) => t.usuario_id));
     const gente = db.prepare(`SELECT u.id, u.nombre, (u.activo = 1 AND r.dueno = 0 AND r.permisos <> ?) AS activo
       FROM usuarios u LEFT JOIN roles r ON r.id = u.rol_id
       WHERE ? IS NULL OR u.id = ? ORDER BY u.nombre COLLATE NOCASE`).all(SOLO_QR, solo, solo)
-      .filter((u) => u.activo || conTurnos.has(u.id)).map((u) => ({ ...u, activo: !!u.activo }));
+      .filter((u) => u.activo || conTurnos.has(u.id)).map((u) => ({ ...u, activo: !!u.activo, condiciones: condiciones.get(u.id) ?? [] }));
     res.json({ ahora, gente, turnos, mio: turnoAbierto.get(req.usuario.id, ahora - TURNO_ABIERTO) ?? null });
   });
 
@@ -512,6 +527,24 @@ export function crearApp({ db, dirDatos, seguro = true, proxy = false, moneda = 
       }
     })();
     res.status(201).json({ ok: true });
+  });
+
+  api.put('/asistencia/condiciones/:id', auth.requiere('pagos.gestionar'), (req, res) => {
+    const u = colaborador(req.params.id);
+    const b = req.body ?? {};
+    const desde = entero(b.desde, 1, Date.now(), 'Revisa desde cuándo aplica: no puede ser futuro.');
+    const pago = b.pago_hora === null ? null : entero(b.pago_hora, 1, MAX_DINERO, 'Revisa cuánto gana por hora.');
+    const minuto = (v) => Number.isInteger(v) && v >= 0 && v < 1440;
+    if (!Array.isArray(b.semana) || b.semana.length !== 7
+      || !b.semana.every((d) => d === null || (Array.isArray(d) && d.length === 2 && d.every(minuto) && d[0] !== d[1]))) {
+      throw new ErrorUsuario('Revisa las horas del turno.');
+    }
+    db.transaction(() => {
+      // Aplica de esa fecha en adelante: reemplaza lo que se hubiera puesto después.
+      db.prepare('DELETE FROM condiciones WHERE usuario_id = ? AND desde >= ?').run(u.id, desde);
+      db.prepare('INSERT INTO condiciones (usuario_id, desde, pago_hora, semana) VALUES (?, ?, ?, ?)').run(u.id, desde, pago, JSON.stringify(b.semana));
+    })();
+    res.json({ ok: true });
   });
 
   api.use('/asistencia/turnos', auth.requiere('asistencia.todos'));

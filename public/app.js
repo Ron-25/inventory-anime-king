@@ -961,12 +961,17 @@ const pieSesion = () => h('div', { class: 'pie seccion' }, h('span', { class: 's
   h('button', { class: 'enlace', onclick: async () => { try { await api('POST', '/salir'); pantallaEntrar(); } catch (e) { avisar(e.message); } } }, 'Salir'));
 
 // ---------- asistencia ----------
-const RANGOS = { dia: 'Día', semana: 'Semana', mes: 'Mes' };
+const RANGOS = { dia: 'Día', semana: 'Semana', quincena: 'Quincena', mes: 'Mes' };
 let rango = 'dia';
-let salto = 0; // 0 es hoy, esta semana o este mes; -1 el anterior
+let salto = 0; // 0 es hoy, esta semana, quincena o mes; -1 el anterior
 function fechasDe(tipo, n) {
   const a = new Date();
   a.setHours(0, 0, 0, 0);
+  if (tipo === 'quincena') { // del 1 al 15 y del 16 a fin de mes
+    const q = a.getMonth() * 2 + (a.getDate() > 15 ? 1 : 0) + n;
+    const inicioQ = (k) => new Date(a.getFullYear(), Math.floor(k / 2), k % 2 ? 16 : 1);
+    return [inicioQ(q), inicioQ(q + 1)];
+  }
   if (tipo === 'semana') a.setDate(a.getDate() - ((a.getDay() + 6) % 7) + 7 * n); // desde el lunes
   else if (tipo === 'mes') a.setMonth(a.getMonth() + n, 1);
   else a.setDate(a.getDate() + n);
@@ -977,7 +982,7 @@ function fechasDe(tipo, n) {
 }
 const mayuscula = (t) => t[0].toUpperCase() + t.slice(1);
 function nombreRango(tipo, n, [a, b]) {
-  if (n === 0) return { dia: 'Hoy', semana: 'Esta semana', mes: 'Este mes' }[tipo];
+  if (n === 0) return { dia: 'Hoy', semana: 'Esta semana', quincena: 'Esta quincena', mes: 'Este mes' }[tipo];
   if (tipo === 'mes') return mayuscula(a.toLocaleDateString('es', { month: 'long', year: 'numeric' }));
   if (tipo === 'dia') return n === -1 ? 'Ayer' : mayuscula(a.toLocaleDateString('es', { weekday: 'long', day: 'numeric', month: 'long' }));
   const ultimo = new Date(b);
@@ -998,10 +1003,114 @@ const enDias = (n) => `${n} ${n === 1 ? 'día' : 'días'}`;
 const chapaTurno = (t) => (t.salida !== null ? null : h('span', { class: `chapa ${t.en_curso ? '' : 'perdida'}` }, t.en_curso ? 'Trabajando' : 'Falta la salida'));
 const horasTurno = (t) => (t.salida !== null ? `${horaDe(t.entrada)} a ${horaDe(t.salida)}` : `Entró ${horaDe(t.entrada)}`);
 
-const listaTurnos = (turnos, ahora, corregir) => h('ul', { class: 'lista turnos' }, turnos.toReversed().map((t) => h('li', {},
+// ----- turnos programados y pago por hora -----
+const DIAS = [['Lunes', 1], ['Martes', 2], ['Miércoles', 3], ['Jueves', 4], ['Viernes', 5], ['Sábado', 6], ['Domingo', 0]];
+const TOLERANCIA = 10; // minutos antes de contar como tarde
+const medianoche = (ms) => new Date(ms).setHours(0, 0, 0, 0);
+const enMinuto = (dia, m) => new Date(dia).setHours(0, m, 0, 0);
+const horaMinuto = (m) => horaDe(enMinuto(Date.now(), m));
+const largo = ([entra, sale]) => (sale > entra ? sale - entra : sale + 1440 - entra); // si termina antes de empezar, cruza la medianoche
+// undefined: sin horario para esa fecha. null: le toca descansar.
+const turnoDe = (g, dia) => g?.condiciones.findLast((c) => c.desde <= dia)?.semana[new Date(dia).getDay()];
+function tardanza(g, t, turnos) {
+  const dia = medianoche(t.entrada);
+  const toca = turnoDe(g, dia);
+  if (!toca || turnos.some((o) => o.entrada < t.entrada && medianoche(o.entrada) === dia)) return null;
+  const minutos = Math.floor((t.entrada - enMinuto(dia, toca[0])) / 60000);
+  return minutos > TOLERANCIA ? h('span', { class: 'chapa pocos' }, `Tarde ${enHoras(minutos * 60000)}`) : null;
+}
+function sinMarcar(g, dia, ahora) {
+  const toca = turnoDe(g, dia);
+  if (toca === undefined || !g.condiciones.findLast((c) => c.desde <= dia).semana.some(Boolean)) return 'Sin marcar';
+  if (toca === null) return 'Descansa';
+  const entra = enMinuto(dia, toca[0]);
+  if (ahora >= entra + largo(toca) * 60000) return 'No vino';
+  return ahora > entra + TOLERANCIA * 60000 ? `No ha llegado, entraba ${horaMinuto(toca[0])}` : `Entra ${horaMinuto(toca[0])}`;
+}
+const sumarPago = (turnos) => (turnos.some((t) => t.pago != null) ? turnos.reduce((n, t) => n + (t.pago ?? 0), 0) : null);
+const minutosSemana = (semana) => semana.reduce((n, d) => n + (d ? largo(d) : 0), 0);
+
+function hojaCondiciones(gente) {
+  const d = hoja('Turnos y pago por hora',
+    h('p', { class: 'suave' }, 'Toca a cada persona para poner sus días, sus horas y cuánto gana.'),
+    h('ul', { class: 'filas condiciones' }, gente.filter((g) => g.activo).map((g) => {
+      const c = g.condiciones.at(-1);
+      const dias = c?.semana.filter(Boolean).length;
+      return h('li', {}, h('button', { type: 'button', onclick: () => { d.close(); hojaCondicion(g); } },
+        h('span', { class: `inicial ${c ? '' : 'ausente'}`, 'aria-hidden': 'true' }, g.nombre[0].toUpperCase()),
+        h('span', {}, h('strong', {}, g.nombre), h('small', { class: 'suave' }, !c ? 'Falta configurar'
+          : `${c.pago_hora ? `${plata(c.pago_hora)} por hora` : 'Sin pago'}, ${dias ? `${enDias(dias)} por semana` : 'sin horario'}`)),
+        h('span', { class: 'flecha', 'aria-hidden': 'true' }, '›')));
+    })));
+}
+
+function hojaCondicion(g) {
+  const c = g.condiciones.at(-1);
+  const error = h('p', { class: 'error', role: 'alert' });
+  const boton = h('button', { class: 'boton' }, 'Guardar');
+  const pago = h('input', { inputmode: 'decimal', autocomplete: 'off', placeholder: '0', value: c?.pago_hora ? aTexto(c.pago_hora) : '', oninput: () => calcular() });
+  const hoy = medianoche(Date.now());
+  const aFecha = (ms) => { const f = new Date(ms); return `${f.getFullYear()}-${String(f.getMonth() + 1).padStart(2, '0')}-${String(f.getDate()).padStart(2, '0')}`; };
+  const desde = h('input', { type: 'date', required: true, max: aFecha(hoy), value: aFecha(hoy) });
+  const aHora = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+  const aMinutos = (t) => { const [a, b] = t.split(':').map(Number); return a * 60 + b; };
+  const cuenta = h('p', { class: 'nota suave', role: 'status' });
+  const filas = DIAS.map(([texto, n]) => {
+    const toca = c?.semana[n];
+    const entra = h('input', { type: 'time', 'aria-label': `${texto}: entra`, value: aHora(toca?.[0] ?? 540), oninput: () => calcular() });
+    const sale = h('input', { type: 'time', 'aria-label': `${texto}: sale`, value: aHora(toca?.[1] ?? 1020), oninput: () => calcular() });
+    const horas = h('div', { class: 'dos', hidden: !toca }, entra, sale);
+    const activo = h('input', { type: 'checkbox', role: 'switch', checked: !!toca, onchange: () => {
+      // Un día nuevo copia las horas del anterior que trabaja, para no escribirlas siete veces.
+      const previo = filas.slice(0, filas.findIndex((f) => f.n === n)).findLast((f) => f.activo.checked);
+      if (activo.checked && !toca && previo) { entra.value = previo.entra.value; sale.value = previo.sale.value; }
+      horas.hidden = !activo.checked;
+      calcular();
+    } });
+    return { n, activo, entra, sale, el: h('div', { class: 'dia-turno' }, h('label', { class: 'permiso' }, h('span', {}, texto), activo), horas) };
+  });
+  function leerSemana() {
+    const semana = Array(7).fill(null);
+    for (const f of filas) {
+      if (!f.activo.checked) continue;
+      if (!f.entra.value || !f.sale.value || f.entra.value === f.sale.value) return null;
+      semana[f.n] = [aMinutos(f.entra.value), aMinutos(f.sale.value)];
+    }
+    return semana;
+  }
+  function calcular() {
+    const semana = leerSemana();
+    const minutos = semana ? minutosSemana(semana) : 0;
+    const p = aCentavos(pago.value);
+    cuenta.textContent = minutos ? `Con este turno: ${enHoras(minutos * 60000)} por semana${p ? `, ${plata(Math.round((minutos * p) / 60))}` : ''}.` : '';
+  }
+  calcular();
+  const d = hoja(g.nombre, h('form', { onsubmit: (e) => {
+    e.preventDefault();
+    enviar(boton, error, async () => {
+      const semana = leerSemana();
+      if (!semana) throw new Error('Revisa las horas: la entrada y la salida no pueden ser iguales ni quedar vacías.');
+      const p = pago.value.trim() ? aCentavos(pago.value) : null;
+      if (pago.value.trim() && !p) throw new Error('Revisa cuánto gana por hora.');
+      const [a, mes, dia] = desde.value.split('-').map(Number);
+      await api('PUT', `/asistencia/condiciones/${g.id}`, { desde: new Date(a, mes - 1, dia).getTime(), pago_hora: p, semana });
+      d.close();
+      avisar(`Guardado: ${g.nombre}`);
+      await abrir('asistencia');
+    });
+  } },
+    h('label', {}, 'Gana por hora', pago),
+    h('fieldset', {}, h('legend', {}, 'Días que trabaja'), h('div', {}, filas.map((f) => f.el))),
+    cuenta,
+    c && h('label', {}, 'Aplica desde', desde, h('small', { class: 'suave' }, 'Lo trabajado antes de esta fecha se paga como estaba.')),
+    error, boton));
+}
+
+const listaTurnos = (turnos, ahora, corregir, g) => h('ul', { class: 'lista turnos' }, turnos.toReversed().map((t) => h('li', {},
   h('div', {}, h('strong', {}, diaDe(t.entrada)), h('small', { class: 'suave' }, horasTurno(t)),
-    t.anotado_por && h('small', { class: 'suave' }, `Anotado por ${t.anotado_por}`), chapaTurno(t)),
+    t.anotado_por && h('small', { class: 'suave' }, `Anotado por ${t.anotado_por}`), chapaTurno(t), tardanza(g, t, turnos)),
   h('div', { class: 'der' }, t.salida !== null || t.en_curso ? enHoras(duracion(t, ahora)) : '',
+    t.pago ? h('small', { class: 'suave' }, plata(t.pago)) : null,
     corregir && h('button', { type: 'button', class: 'enlace', 'aria-label': `Corregir el turno del ${diaDe(t.entrada)}`, onclick: () => corregir(t) }, 'Corregir')))));
 
 // Dibuja el QR y lo renueva solo mientras esté a la vista.
@@ -1117,8 +1226,10 @@ async function verAsistencia() {
   const { ahora, gente, turnos, mio } = await api('GET', `/asistencia?desde=${+fechas[0]}&hasta=${+fechas[1]}`);
   const mover = (tipo, n) => { rango = tipo; salto = n; abrir('asistencia'); };
   const boton = h('button', { class: 'boton', onclick: () => escanearQr(mio ? 'salida' : 'entrada') }, mio ? 'Marcar salida' : 'Marcar entrada');
+  const toca = !todos && turnoDe(gente[0], medianoche(ahora));
   const miTurno = !yo.dueno && h('section', { class: 'tarjeta marcar' }, h('h2', {}, mio ? 'Estás trabajando' : 'Tu turno'),
-    h('p', { class: 'suave' }, mio ? `Entraste a las ${horaDe(mio.entrada)}. Llevas ${enHoras(ahora - mio.entrada)}.` : 'Al llegar, escanea el QR de la tienda. La hora se anota sola.'), boton);
+    h('p', { class: 'suave' }, mio ? `Entraste a las ${horaDe(mio.entrada)}. Llevas ${enHoras(ahora - mio.entrada)}.` : 'Al llegar, escanea el QR de la tienda. La hora se anota sola.'),
+    toca && h('p', {}, `Hoy te toca de ${horaMinuto(toca[0])} a ${horaMinuto(toca[1])}.`), boton);
   const controles = h('section', { class: 'tarjeta' },
     h('div', { class: 'opciones', role: 'group', 'aria-label': 'Periodo' }, Object.entries(RANGOS).filter(([id]) => todos || id !== 'dia').map(([id, texto]) =>
       h('button', { type: 'button', 'aria-pressed': String(id === rango), onclick: () => mover(id, 0) }, texto))),
@@ -1127,11 +1238,12 @@ async function verAsistencia() {
       h('h2', {}, nombreRango(rango, salto, fechas)),
       h('button', { type: 'button', 'aria-label': 'Siguiente', disabled: salto >= 0, onclick: () => mover(rango, salto + 1) }, '›')));
   const verQr = puede('asistencia.qr') && h('button', { class: 'boton claro', onclick: () => hoja('Marca tu asistencia', pantallaQr()) }, 'Mostrar el QR de la tienda');
-  const partes = [h('h1', {}, 'Asistencia'), miTurno, verQr, controles];
+  const partes = [h('h1', {}, 'Asistencia'), miTurno, verQr,
+    puede('pagos.gestionar') && gente.some((g) => g.activo) && h('button', { class: 'boton claro', onclick: () => hojaCondiciones(gente) }, 'Turnos y pago por hora'), controles];
 
   if (!todos) {
     partes.push(h('section', { class: 'tarjeta' }, turnos.length
-      ? [h('p', { class: 'suave' }, `${enDias(contarDias(turnos))}, ${enHoras(sumar(turnos, ahora))} en total`), listaTurnos(turnos, ahora)]
+      ? [h('p', { class: 'suave' }, `${enDias(contarDias(turnos))}, ${enHoras(sumar(turnos, ahora))} en total`), listaTurnos(turnos, ahora, null, gente[0])]
       : h('p', { class: 'suave' }, 'No hay turnos en estas fechas.')));
   } else if (!gente.length) {
     partes.push(h('div', { class: 'vacio tarjeta' }, h('p', {}, salto ? 'No hay turnos en estas fechas.' : 'Todavía no tienes colaboradores. Crea un usuario para cada uno y aquí llevas su asistencia.'),
@@ -1139,16 +1251,18 @@ async function verAsistencia() {
   } else {
     const vinieron = new Set(turnos.map((t) => t.usuario_id)).size;
     const trabajando = turnos.filter((t) => t.en_curso).length;
+    const total = sumarPago(turnos);
     partes.push(
       h('p', { class: 'suave' }, `${vinieron} de ${gente.length} con asistencia${trabajando ? `, ${trabajando} trabajando ahora` : ''}`),
+      total !== null && h('section', { class: 'tarjeta total-pago' }, h('span', {}, 'Total a pagar'), h('strong', { class: 'grande' }, plata(total))),
       h('ul', { class: 'tarjeta filas' }, gente.map((g) => {
         const suyos = turnos.filter((t) => t.usuario_id === g.id);
         const pendiente = suyos.find((t) => t.salida === null && !t.en_curso) ?? suyos.find((t) => t.en_curso);
-        const detalle = !suyos.length ? 'Sin marcar' : rango === 'dia' ? suyos.map(horasTurno).join(', ') : enDias(contarDias(suyos));
+        const detalle = !suyos.length ? (rango === 'dia' && g.activo ? sinMarcar(g, +fechas[0], ahora) : 'Sin marcar') : rango === 'dia' ? suyos.map(horasTurno).join(', ') : enDias(contarDias(suyos));
         return h('li', {}, h('button', { onclick: () => hojaAsistencia(g, suyos, ahora, fechas) },
           h('span', { class: `inicial ${suyos.length ? '' : 'ausente'}`, 'aria-hidden': 'true' }, g.nombre[0].toUpperCase()),
-          h('span', {}, h('strong', {}, g.nombre), h('small', { class: 'suave' }, detalle), pendiente && h('br'), pendiente && chapaTurno(pendiente)),
-          h('span', { class: 'horas' }, suyos.length ? enHoras(sumar(suyos, ahora)) : '', h('span', { class: 'flecha', 'aria-hidden': 'true' }, ' ›'))));
+          h('span', {}, h('strong', {}, g.nombre), h('small', { class: 'suave' }, detalle), h('span', { class: 'chapas' }, pendiente && chapaTurno(pendiente), rango === 'dia' && suyos.map((t) => tardanza(g, t, suyos)))),
+          h('span', { class: 'horas' }, h('span', {}, suyos.length ? enHoras(sumar(suyos, ahora)) : '', sumarPago(suyos) !== null && h('small', { class: 'gana' }, plata(sumarPago(suyos)))), h('span', { class: 'flecha', 'aria-hidden': 'true' }, ' ›'))));
       })));
   }
   return [...partes, !yo.dueno && pieSesion()].filter(Boolean);
@@ -1168,7 +1282,7 @@ function hojaAsistencia(persona, turnos, ahora, [desde, hasta]) {
   const editar = (t) => { d.close(); hojaTurno(persona, t, desde); };
   const d = hoja(persona.nombre,
     turnos.length
-      ? h('div', {}, h('p', { class: 'suave' }, `${enDias(contarDias(turnos))}, ${enHoras(sumar(turnos, ahora))} en total`), listaTurnos(turnos, ahora, editar))
+      ? h('div', {}, h('p', { class: 'suave' }, `${enDias(contarDias(turnos))}, ${enHoras(sumar(turnos, ahora))} en total${sumarPago(turnos) !== null ? `. A pagar: ${plata(sumarPago(turnos))}` : ''}`), listaTurnos(turnos, ahora, editar, persona))
       : h('p', { class: 'suave' }, 'No hay turnos en estas fechas.'),
     error,
     persona.activo && h('div', { class: 'acciones' }, actual && boton,

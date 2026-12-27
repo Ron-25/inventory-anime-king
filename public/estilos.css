@@ -310,6 +310,12 @@ legend + * { clear: both; }
 .horas { display: flex; align-items: center; gap: 8px; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .inicial.ausente { background: var(--gris); color: var(--tinta-2); }
 .acciones { display: grid; gap: 10px; margin-top: 16px; }
+.horas small { display: block; text-align: right; }
+.chapas { display: block; }
+.total-pago { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 12px; }
+.condiciones { margin: 12px -18px 0; }
+.dia-turno + .dia-turno { border-top: 1px solid #d3dfdb; }
+.dia-turno .dos { padding-bottom: 12px; }
 .qr { display: grid; justify-items: center; gap: 14px; margin-top: 8px; text-align: center; }
 .qr img { width: min(100%, 60dvh, 480px); height: auto; aspect-ratio: 1; border-radius: 16px; }
 

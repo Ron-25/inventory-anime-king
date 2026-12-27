@@ -342,6 +342,29 @@ test('asistencia: cada quien marca lo suyo y el dueño lleva la de todos', async
   assert.equal((await pedir('GET', '/api/asistencia?desde=0&hasta=9999999999999')).estado, 400);
   assert.equal((await pedir('GET', '/api/asistencia')).estado, 400);
 
+  // Turnos y pago por hora: un aumento no cambia lo ya trabajado.
+  const semana = [null, [540, 1020], [540, 1020], null, null, null, [1320, 360]];
+  const poner = (o) => pedir('PUT', `/api/asistencia/condiciones/${ids.mia}`, { desde: Date.now() - H, pago_hora: 350, semana, ...o });
+  const deMia = async () => (await lista()).turnos.filter((t) => t.usuario_id === ids.mia && t.salida);
+  assert.ok((await deMia()).every((t) => t.pago === null));
+  for (const malo of [{ pago_hora: 0 }, { pago_hora: '3' }, { desde: Date.now() + H }, { semana: [] }, { semana: Array(7).fill([540, 540]) }, { semana: Array(7).fill([0, 1440]) }]) {
+    assert.equal((await poner(malo)).estado, 400, JSON.stringify(malo));
+  }
+  assert.equal((await poner({ desde: base - 100 * H })).estado, 200);
+  const viejos = () => deMia().then((x) => x.filter((t) => t.entrada >= base && t.entrada <= base + 8 * H).map((t) => t.pago));
+  assert.deepEqual(await viejos(), [2800, 350]);
+  assert.equal((await poner({ desde: base + 8 * H, pago_hora: 500 })).estado, 200);
+  assert.deepEqual(await viejos(), [2800, 500]);
+  assert.equal((await poner({ desde: Date.now() - H, pago_hora: 900 })).estado, 200);
+  assert.deepEqual(await viejos(), [2800, 500]);
+  assert.equal((await lista()).gente.find((g) => g.nombre === 'mia').condiciones.length, 3);
+  cookie = galleta.mia; // ella ve su horario, no el pago
+  assert.equal((await poner({})).estado, 403);
+  r = await lista();
+  assert.deepEqual(r.gente[0].condiciones[0].semana, semana);
+  assert.ok(!JSON.stringify(r).includes('pago'));
+  cookie = dueno;
+
   // La pantalla de la tienda muestra el QR, pero no es un colaborador.
   assert.equal((await pedir('GET', '/api/asistencia/qr?origen=javascript:1')).estado, 400);
   await pedir('POST', '/api/roles', { nombre: 'Pantalla', permisos: ['asistencia.qr'] });

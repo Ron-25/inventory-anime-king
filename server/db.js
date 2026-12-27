@@ -78,6 +78,14 @@ export function abrirDb(dirDatos) {
       salida INTEGER CHECK (salida >= entrada),
       anotado_por INTEGER REFERENCES usuarios(id) -- quién lo marcó o corrigió, si no fue la propia persona
     ) STRICT;
+    -- Horario de la semana y pago por hora de cada quien. Un cambio agrega una fila: lo ya trabajado no se altera.
+    CREATE TABLE IF NOT EXISTS condiciones (
+      usuario_id INTEGER NOT NULL REFERENCES usuarios(id),
+      desde INTEGER NOT NULL,
+      pago_hora INTEGER CHECK (pago_hora > 0), -- centavos; vacío si no se ha puesto
+      semana TEXT NOT NULL,                    -- 7 días desde el domingo: null o [entra, sale] en minutos
+      PRIMARY KEY (usuario_id, desde)
+    ) STRICT;
     CREATE INDEX IF NOT EXISTS turnos_fecha ON turnos(entrada);
     CREATE INDEX IF NOT EXISTS turnos_usuario ON turnos(usuario_id, entrada);
   `);

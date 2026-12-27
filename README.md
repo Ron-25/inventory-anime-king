@@ -56,8 +56,11 @@ Para la pantalla de la tienda (tablet, computadora o celular viejo):
 
 El código vence a los 45 segundos o menos, así que una foto guardada no sirve. No des ese permiso a quien marca asistencia: podría ver el QR desde su casa.
 
-- El dueño ve a todos por día, semana o mes, con días y horas. Puede marcar por alguien, agregar un turno o corregirlo, y queda anotado quién lo hizo.
-- Otro rol puede hacer lo mismo con el permiso **Llevar la asistencia de todos**. Sin él, cada quien ve y marca solo lo suyo.
+- El dueño ve a todos por día, semana, quincena (1 al 15 y 16 a fin de mes) o mes, con días y horas. Puede marcar por alguien, agregar un turno o corregirlo, y queda anotado quién lo hizo.
+- En **Turnos y pago por hora** se ponen los días, las horas y cuánto gana cada quien. Con eso la app avisa quién llegó tarde (más de 10 minutos) o no vino.
+- **A pagar** = horas marcadas × pago por hora, por minuto trabajado. Si cambia el pago, lo trabajado antes de la fecha elegida no se altera. No se resta de Ganancias ni de Finanzas.
+- El pago solo lo ve el dueño o quien tenga el permiso **Turnos y pago por hora**.
+- Otro rol puede llevar la asistencia con el permiso **Llevar la asistencia de todos**. Sin él, cada quien ve y marca solo lo suyo.
 - Si alguien olvida la salida, a las 16 horas el turno queda como **Falta la salida** y no suma horas hasta corregirlo.
 - Un turno cuenta el día en que empezó, aunque termine después de medianoche.
 
