@@ -60,6 +60,8 @@ main { max-width: 1080px; margin: 0 auto; padding: 0 14px calc(var(--nav) + 16px
 .nav [aria-current] { background: var(--bosque); color: #fff; }
 @media (max-width: 400px) { .nav { grid-auto-columns: auto; } .nav button { font-size: .7rem; } }
 @media (max-width: 350px) { .nav button { font-size: .62rem; } }
+/* Con las siete secciones del dueño, en el celular la letra baja un poco para que quepan. */
+@media (max-width: 480px) { .nav:has(button:nth-of-type(7)) { grid-auto-columns: auto; gap: 0; overflow-x: auto; scrollbar-width: none; } .nav:has(button:nth-of-type(7)) button { font-size: .62rem; } }
 @media (min-width: 960px) {
   :root { --nav: 24px; }
   #app:has(.nav) { padding-left: 250px; }

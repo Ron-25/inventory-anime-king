@@ -51,6 +51,20 @@ export function abrirDb(dirDatos) {
     ) STRICT;
     CREATE INDEX IF NOT EXISTS mov_fecha ON movimientos(creado_en);
     CREATE INDEX IF NOT EXISTS mov_producto ON movimientos(producto_id, id);
+    -- Gastos del negocio que no son de un producto (alquiler, envíos, servicios...). Se anulan, nunca se borran.
+    CREATE TABLE IF NOT EXISTS gastos_generales (
+      id INTEGER PRIMARY KEY,
+      uuid TEXT NOT NULL UNIQUE,
+      fecha INTEGER NOT NULL,                      -- cuándo se pagó (ms), la elige quien lo anota
+      categoria TEXT NOT NULL CHECK (categoria IN ('alquiler', 'envios', 'servicios', 'otro')),
+      monto INTEGER NOT NULL CHECK (monto > 0),
+      nota TEXT NOT NULL DEFAULT '',
+      creado_por INTEGER REFERENCES usuarios(id) ON DELETE SET NULL,
+      creado_en INTEGER NOT NULL,
+      anulado INTEGER NOT NULL DEFAULT 0 CHECK (anulado IN (0, 1)),
+      anulado_en INTEGER
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS gasto_fecha ON gastos_generales(fecha);
     -- Huella de cada foto para reconocer productos con la cámara (se puede volver a calcular).
     CREATE TABLE IF NOT EXISTS huellas (
       foto TEXT PRIMARY KEY,
