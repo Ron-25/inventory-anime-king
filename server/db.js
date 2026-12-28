@@ -137,7 +137,38 @@ export function abrirDb(dirDatos) {
       creado_por INTEGER REFERENCES usuarios(id) ON DELETE SET NULL,
       anulado_en INTEGER
     ) STRICT;
+    -- Lo que se le debe a alguien de afuera o a un socio que ya salió.
+    CREATE TABLE IF NOT EXISTS deudas (
+      id INTEGER PRIMARY KEY,
+      uuid TEXT NOT NULL UNIQUE,
+      a_quien TEXT NOT NULL,
+      concepto TEXT NOT NULL DEFAULT '',
+      monto INTEGER NOT NULL CHECK (monto > 0),
+      fecha INTEGER NOT NULL,
+      inversion_id INTEGER UNIQUE REFERENCES inversiones(id), -- parte del costo de la tienda que quedó debiéndose
+      creado_por INTEGER REFERENCES usuarios(id) ON DELETE SET NULL,
+      anulado_en INTEGER
+    ) STRICT;
+    -- Un pago abona a una deuda o va de un socio a otro. Sin de_socio, lo pagó la tienda.
+    CREATE TABLE IF NOT EXISTS pagos (
+      id INTEGER PRIMARY KEY,
+      uuid TEXT NOT NULL UNIQUE,
+      deuda_id INTEGER REFERENCES deudas(id),
+      de_socio INTEGER REFERENCES socios(id),
+      a_socio INTEGER REFERENCES socios(id),
+      monto INTEGER NOT NULL CHECK (monto > 0),
+      fecha INTEGER NOT NULL,
+      creado_por INTEGER REFERENCES usuarios(id) ON DELETE SET NULL,
+      anulado_en INTEGER,
+      CHECK ((deuda_id IS NULL) <> (a_socio IS NULL))
+    ) STRICT;
   `);
+  // Columnas que llegaron después: se agregan sin tocar lo que ya hay.
+  const agregar = (tabla, columna, tipo) => {
+    if (!db.pragma(`table_info(${tabla})`).some((c) => c.name === columna)) db.exec(`ALTER TABLE ${tabla} ADD COLUMN ${columna} ${tipo}`);
+  };
+  agregar('socios', 'parte', 'INTEGER'); // centésimas de 1%: 3333 es 33.33%
+  agregar('movimientos_socio', 'pago_id', 'INTEGER REFERENCES pagos(id)');
   return db;
 }
 

@@ -624,9 +624,9 @@ export function crearApp({ db, dirDatos, seguro = true, proxy = false, moneda = 
     return s;
   };
 
-  function aFavorDeSocio({ socio_id, tipo, monto, fecha, nota, usuario_id, gasto_id = null, inversion_id = null }) {
-    db.prepare(`INSERT INTO movimientos_socio (socio_id, tipo, monto, fecha, nota, creado_por, creado_en, gasto_id, inversion_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(socioActivo(socio_id).id, tipo, monto, fecha, nota, usuario_id, Date.now(), gasto_id, inversion_id);
+  function aFavorDeSocio({ socio_id, tipo, monto, fecha, nota, usuario_id, gasto_id = null, inversion_id = null, pago_id = null }) {
+    db.prepare(`INSERT INTO movimientos_socio (socio_id, tipo, monto, fecha, nota, creado_por, creado_en, gasto_id, inversion_id, pago_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(socioActivo(socio_id).id, tipo, monto, fecha, nota, usuario_id, Date.now(), gasto_id, inversion_id, pago_id);
   }
 
   api.get('/socios', auth.requiere('socios.ver'), (req, res) => {
@@ -646,7 +646,7 @@ export function crearApp({ db, dirDatos, seguro = true, proxy = false, moneda = 
     const antes = Number(req.query.antes) || Number.MAX_SAFE_INTEGER;
     const socio = req.query.socio === undefined ? null : Number(req.query.socio) || 0;
     res.json(db.prepare(`
-      SELECT m.id, m.socio_id, s.nombre AS socio, m.tipo, m.monto, m.fecha, m.nota, u.nombre AS creado_por, m.creado_en, m.anulado_en, m.gasto_id, m.inversion_id
+      SELECT m.id, m.socio_id, s.nombre AS socio, m.tipo, m.monto, m.fecha, m.nota, u.nombre AS creado_por, m.creado_en, m.anulado_en, m.gasto_id, m.inversion_id, m.pago_id
       FROM movimientos_socio m JOIN socios s ON s.id = m.socio_id LEFT JOIN usuarios u ON u.id = m.creado_por
       WHERE m.id < ? AND (? IS NULL OR m.socio_id = ?) ORDER BY m.id DESC LIMIT 50`).all(antes, socio, socio));
   });
@@ -675,9 +675,9 @@ export function crearApp({ db, dirDatos, seguro = true, proxy = false, moneda = 
 
   // Igual que en el inventario: no se borra, se marca como anulado y el historial queda.
   api.post('/socios/movimientos/:id/anular', auth.requiere('socios.gestionar'), (req, res) => {
-    const m = db.prepare('SELECT id, gasto_id, inversion_id FROM movimientos_socio WHERE id = ?').get(Number(req.params.id) || 0);
+    const m = db.prepare('SELECT id, gasto_id, inversion_id, pago_id FROM movimientos_socio WHERE id = ?').get(Number(req.params.id) || 0);
     if (!m) throw new ErrorUsuario('Ese movimiento no existe.', 404);
-    if (m.gasto_id || m.inversion_id) throw new ErrorUsuario(`Anúlalo desde ${m.gasto_id ? 'Gastos' : 'Tienda'}: así se corrige en los dos lados.`, 409);
+    if (m.gasto_id || m.inversion_id || m.pago_id) throw new ErrorUsuario(`Anúlalo desde ${m.gasto_id ? 'Gastos' : m.pago_id ? 'Deudas' : 'Tienda'}: así se corrige en los dos lados.`, 409);
     db.prepare('UPDATE movimientos_socio SET anulado_en = ? WHERE id = ? AND anulado_en IS NULL').run(Date.now(), m.id);
     res.json({ ok: true });
   });
@@ -716,7 +716,8 @@ export function crearApp({ db, dirDatos, seguro = true, proxy = false, moneda = 
   });
 
   api.get('/admin/inversiones', (req, res) => {
-    res.json(db.prepare(`SELECT i.id, i.concepto, i.monto, i.fecha, i.anulado_en, u.nombre AS creado_por, s.nombre AS pagado_por
+    res.json(db.prepare(`SELECT i.id, i.concepto, i.monto, i.fecha, i.anulado_en, u.nombre AS creado_por, s.nombre AS pagado_por,
+        (SELECT a_quien FROM deudas WHERE inversion_id = i.id) AS se_debe_a
       FROM inversiones i LEFT JOIN usuarios u ON u.id = i.creado_por
       LEFT JOIN movimientos_socio m ON m.inversion_id = i.id LEFT JOIN socios s ON s.id = m.socio_id
       ORDER BY i.fecha DESC, i.id DESC`).all());
@@ -728,11 +729,14 @@ export function crearApp({ db, dirDatos, seguro = true, proxy = false, moneda = 
     if (!concepto || concepto.length > 120) throw new ErrorUsuario('Escribe en qué se gastó (máximo 120 letras).');
     const monto = entero(b.monto, 1, MAX_DINERO, 'Revisa el monto.');
     const f = entero(b.fecha, 0, Number.MAX_SAFE_INTEGER, 'Revisa la fecha.');
+    const acreedor = b.se_debe_a == null ? null : corto(b.se_debe_a, 'Escribe a quién se le debe.');
+    if (acreedor && b.socio_id != null) throw new ErrorUsuario('Solicitud inválida.');
     db.transaction(() => {
       if (db.prepare('SELECT 1 FROM inversiones WHERE uuid = ?').get(clave)) return;
       const id = db.prepare('INSERT INTO inversiones (uuid, concepto, monto, fecha, creado_por, creado_en) VALUES (?, ?, ?, ?, ?, ?)')
         .run(clave, concepto, monto, f, req.usuario.id, Date.now()).lastInsertRowid;
       if (b.socio_id != null) aFavorDeSocio({ socio_id: b.socio_id, tipo: 'aporte', monto, fecha: f, nota: concepto, usuario_id: req.usuario.id, inversion_id: id });
+      if (acreedor) crearDeuda({ clave: randomBytes(16).toString('hex'), a_quien: acreedor, concepto, monto, fecha: f, inversion_id: id, usuario_id: req.usuario.id });
     })();
     res.status(201).json({ ok: true });
   });
@@ -740,8 +744,115 @@ export function crearApp({ db, dirDatos, seguro = true, proxy = false, moneda = 
     const id = Number(req.params.id) || 0;
     if (!db.prepare('SELECT 1 FROM inversiones WHERE id = ?').get(id)) throw new ErrorUsuario('Ese costo no existe.', 404);
     db.transaction(() => {
+      const d = db.prepare('SELECT id FROM deudas WHERE inversion_id = ? AND anulado_en IS NULL').get(id);
+      if (d) anularDeuda(d.id);
       db.prepare('UPDATE inversiones SET anulado_en = ? WHERE id = ? AND anulado_en IS NULL').run(Date.now(), id);
       db.prepare('UPDATE movimientos_socio SET anulado_en = ? WHERE inversion_id = ? AND anulado_en IS NULL').run(Date.now(), id);
+    })();
+    res.json({ ok: true });
+  });
+
+  // ----- deudas y cuentas entre socios -----
+  function crearDeuda({ clave, a_quien, concepto, monto, fecha, inversion_id = null, usuario_id }) {
+    db.prepare('INSERT INTO deudas (uuid, a_quien, concepto, monto, fecha, inversion_id, creado_por) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(clave, a_quien, concepto, monto, fecha, inversion_id, usuario_id);
+  }
+  const pagadoDe = db.prepare('SELECT COALESCE(SUM(monto), 0) FROM pagos WHERE deuda_id = ? AND anulado_en IS NULL').pluck();
+  function anularDeuda(id) {
+    if (pagadoDe.get(id)) throw new ErrorUsuario('Esa deuda ya tiene pagos. Anula los pagos primero.', 409);
+    db.prepare('UPDATE deudas SET anulado_en = ? WHERE id = ? AND anulado_en IS NULL').run(Date.now(), id);
+  }
+
+  // A cada socio le toca su parte de lo que costó la tienda, menos lo que la propia tienda ya pagó.
+  // Lo que les falta entre todos, menos lo que alguien puso de más, es justo lo que se debe.
+  api.get('/admin/cuentas', (req, res) => {
+    const deudas = db.prepare(`SELECT d.id, d.a_quien, d.concepto, d.monto, d.fecha, d.inversion_id, d.anulado_en FROM deudas d ORDER BY d.id DESC`).all()
+      .map((d) => { const pagado = pagadoDe.get(d.id); return { ...d, pagado, falta: d.anulado_en ? 0 : d.monto - pagado }; });
+    const uno = (sql) => db.prepare(sql).pluck().get();
+    const costo = uno('SELECT COALESCE(SUM(monto), 0) FROM inversiones WHERE anulado_en IS NULL');
+    const otras = uno('SELECT COALESCE(SUM(monto), 0) FROM deudas WHERE anulado_en IS NULL AND inversion_id IS NULL');
+    const pagoTienda = uno(`SELECT COALESCE(SUM(monto), 0) FROM inversiones i WHERE anulado_en IS NULL
+        AND NOT EXISTS (SELECT 1 FROM movimientos_socio WHERE inversion_id = i.id) AND NOT EXISTS (SELECT 1 FROM deudas WHERE inversion_id = i.id)`)
+      + uno('SELECT COALESCE(SUM(monto), 0) FROM pagos WHERE anulado_en IS NULL AND deuda_id IS NOT NULL AND de_socio IS NULL');
+    const socios = db.prepare(`SELECT s.id, s.nombre, s.parte, COALESCE(SUM(m.monto), 0) AS puesto
+      FROM socios s LEFT JOIN movimientos_socio m ON m.socio_id = s.id AND m.anulado_en IS NULL AND (m.inversion_id IS NOT NULL OR m.pago_id IS NOT NULL)
+      WHERE s.activo = 1 GROUP BY s.id ORDER BY s.nombre COLLATE NOCASE`).all();
+    const partesListas = socios.length > 0 && socios.every((s) => s.parte !== null) && socios.reduce((n, s) => n + s.parte, 0) === 10_000;
+    if (partesListas) {
+      const repartir = costo + otras - pagoTienda;
+      for (const s of socios) s.toca = Math.floor((repartir * s.parte) / 10_000);
+      // Los centavos que sobran al dividir van al de mayor parte.
+      socios.reduce((a, s) => (s.parte > a.parte ? s : a)).toca += repartir - socios.reduce((n, s) => n + s.toca, 0);
+      for (const s of socios) s.falta = s.toca - s.puesto;
+    }
+    const pagos = db.prepare(`SELECT p.id, p.monto, p.fecha, p.anulado_en, p.deuda_id, d.a_quien, de.nombre AS de, a.nombre AS a
+      FROM pagos p LEFT JOIN deudas d ON d.id = p.deuda_id LEFT JOIN socios de ON de.id = p.de_socio LEFT JOIN socios a ON a.id = p.a_socio
+      ORDER BY p.fecha DESC, p.id DESC LIMIT 200`).all();
+    res.json({ total: costo + otras, por_pagar: deudas.reduce((n, d) => n + d.falta, 0), pago_tienda: pagoTienda, partes_listas: partesListas, socios, deudas, pagos });
+  });
+
+  api.put('/admin/partes', (req, res) => {
+    const partes = req.body?.partes;
+    if (!Array.isArray(partes)) throw new ErrorUsuario('Solicitud inválida.');
+    const activos = db.prepare('SELECT id FROM socios WHERE activo = 1').pluck().all();
+    const mapa = new Map(partes.map((p) => [p?.id, entero(p?.parte, 0, 10_000, 'Revisa los porcentajes.')]));
+    if (mapa.size !== activos.length || !activos.every((id) => mapa.has(id))) throw new ErrorUsuario('Pon la parte de todos los socios.');
+    if ([...mapa.values()].reduce((a, b) => a + b, 0) !== 10_000) throw new ErrorUsuario('Las partes deben sumar 100%.');
+    db.transaction(() => { for (const [id, parte] of mapa) db.prepare('UPDATE socios SET parte = ? WHERE id = ?').run(parte, id); })();
+    res.json({ ok: true });
+  });
+
+  api.post('/admin/deudas', (req, res) => {
+    const b = req.body ?? {};
+    const clave = uuid(b.uuid);
+    const a_quien = corto(b.a_quien, 'Escribe a quién se le debe.');
+    const concepto = typeof b.concepto === 'string' ? b.concepto.trim() : '';
+    if (concepto.length > 120) throw new ErrorUsuario('La nota puede tener máximo 120 letras.');
+    const monto = entero(b.monto, 1, MAX_DINERO, 'Revisa el monto.');
+    const f = entero(b.fecha, 0, Number.MAX_SAFE_INTEGER, 'Revisa la fecha.');
+    if (!db.prepare('SELECT 1 FROM deudas WHERE uuid = ?').get(clave)) crearDeuda({ clave, a_quien, concepto, monto, fecha: f, usuario_id: req.usuario.id });
+    res.status(201).json({ ok: true });
+  });
+  api.post('/admin/deudas/:id/anular', (req, res) => {
+    const d = db.prepare('SELECT id, inversion_id FROM deudas WHERE id = ?').get(Number(req.params.id) || 0);
+    if (!d) throw new ErrorUsuario('Esa deuda no existe.', 404);
+    if (d.inversion_id) throw new ErrorUsuario('Anúlala desde Tienda: así se corrige en los dos lados.', 409);
+    db.transaction(() => anularDeuda(d.id))();
+    res.json({ ok: true });
+  });
+
+  api.post('/admin/pagos', (req, res) => {
+    const b = req.body ?? {};
+    const clave = uuid(b.uuid);
+    const monto = entero(b.monto, 1, MAX_DINERO, 'Revisa el monto.');
+    const f = entero(b.fecha, 0, Number.MAX_SAFE_INTEGER, 'Revisa la fecha.');
+    const entreSocios = b.deuda_id == null;
+    db.transaction(() => {
+      if (db.prepare('SELECT 1 FROM pagos WHERE uuid = ?').get(clave)) return;
+      const de = b.de_socio == null ? null : socioActivo(b.de_socio);
+      const a = entreSocios ? socioActivo(b.a_socio) : null;
+      if (entreSocios && (!de || de.id === a.id)) throw new ErrorUsuario('Elige quién paga y quién recibe.');
+      const d = entreSocios ? null : db.prepare('SELECT id, a_quien, monto FROM deudas WHERE id = ? AND anulado_en IS NULL').get(Number(b.deuda_id) || 0);
+      if (!entreSocios) {
+        if (!d) throw new ErrorUsuario('Esa deuda no existe.', 404);
+        if (monto > d.monto - pagadoDe.get(d.id)) throw new ErrorUsuario('Es más de lo que se debe.', 409);
+      }
+      const id = db.prepare('INSERT INTO pagos (uuid, deuda_id, de_socio, a_socio, monto, fecha, creado_por) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(clave, d?.id ?? null, de?.id ?? null, a?.id ?? null, monto, f, req.usuario.id).lastInsertRowid;
+      const comun = { fecha: f, usuario_id: req.usuario.id, pago_id: id };
+      if (entreSocios) {
+        aFavorDeSocio({ ...comun, socio_id: de.id, tipo: 'ajuste', monto, nota: `Le pagó a ${a.nombre}` });
+        aFavorDeSocio({ ...comun, socio_id: a.id, tipo: 'ajuste', monto: -monto, nota: `Le pagó ${de.nombre}` });
+      } else if (de) aFavorDeSocio({ ...comun, socio_id: de.id, tipo: 'aporte', monto, nota: `Pago a ${d.a_quien}` });
+    })();
+    res.status(201).json({ ok: true });
+  });
+  api.post('/admin/pagos/:id/anular', (req, res) => {
+    const id = Number(req.params.id) || 0;
+    if (!db.prepare('SELECT 1 FROM pagos WHERE id = ?').get(id)) throw new ErrorUsuario('Ese pago no existe.', 404);
+    db.transaction(() => {
+      db.prepare('UPDATE pagos SET anulado_en = ? WHERE id = ? AND anulado_en IS NULL').run(Date.now(), id);
+      db.prepare('UPDATE movimientos_socio SET anulado_en = ? WHERE pago_id = ? AND anulado_en IS NULL').run(Date.now(), id);
     })();
     res.json({ ok: true });
   });

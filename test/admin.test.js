@@ -35,7 +35,8 @@ test('/admin abre la página, pero los datos son solo del dueño', async () => {
   const p = await pedir('GET', '/admin');
   assert.equal(p.estado, 200);
   assert.match(p.datos, /<div id="app">/);
-  const rutas = [['GET', 'ventas'], ['GET', 'inversiones'], ['POST', 'inversiones'], ['GET', 'cierres'], ['POST', 'cierres'], ['POST', 'cierres/1/anular'], ['POST', 'inversiones/1/anular']];
+  const rutas = [['GET', 'ventas'], ['GET', 'inversiones'], ['POST', 'inversiones'], ['GET', 'cierres'], ['POST', 'cierres'], ['POST', 'cierres/1/anular'], ['POST', 'inversiones/1/anular'],
+    ['GET', 'cuentas'], ['PUT', 'partes'], ['POST', 'deudas'], ['POST', 'deudas/1/anular'], ['POST', 'pagos'], ['POST', 'pagos/1/anular']];
   cookie = '';
   for (const [m, r] of rutas) assert.equal((await pedir(m, `/api/admin/${r}`)).estado, 401, r);
   cookie = (await pedir('POST', '/api/entrar', { usuario: 'ana', clave: 'clave-de-prueba' })).galleta;
@@ -70,6 +71,73 @@ test('lo que paga un socio suma a lo que puso, y anularlo lo quita de los dos la
   const uno = u();
   for (let i = 0; i < 2; i++) await pedir('POST', '/api/socios/movimientos', { uuid: uno, socio_id: s.id, tipo: 'aporte', monto: 300 });
   assert.equal((await saldo(s.id)).saldo, 300);
+});
+
+test('deudas: lo que falta a los socios es siempre lo que se debe', async () => {
+  // Limpia lo de la prueba anterior para empezar de cero.
+  for (const i of (await pedir('GET', '/api/admin/inversiones')).datos) await pedir('POST', `/api/admin/inversiones/${i.id}/anular`);
+  db.prepare('UPDATE socios SET activo = 0').run();
+  const f = Date.now();
+  const socios = [];
+  for (const nombre of ['Ana', 'Beto', 'Caro']) socios.push((await pedir('POST', '/api/socios', { nombre })).datos.id);
+  const cuentas = async () => {
+    const x = (await pedir('GET', '/api/admin/cuentas')).datos;
+    if (x.partes_listas) assert.equal(x.socios.reduce((n, s) => n + s.falta, 0), x.por_pagar);
+    return x;
+  };
+  const faltan = async () => (await cuentas()).socios.map((s) => s.falta);
+  const costo = (o) => pedir('POST', '/api/admin/inversiones', { uuid: u(), concepto: 'Tienda', fecha: f, ...o });
+  const pagar = (o) => pedir('POST', '/api/admin/pagos', { uuid: u(), fecha: f, ...o });
+  const partes = (...p) => pedir('PUT', '/api/admin/partes', { partes: p.map((parte, i) => ({ id: socios[i], parte })) });
+
+  // 25,000: dos pusieron 5,000 cada uno y 15,000 se deben.
+  await costo({ monto: 500000, socio_id: socios[0] });
+  await costo({ monto: 500000, socio_id: socios[1] });
+  assert.equal((await costo({ monto: 1500000, se_debe_a: ' ' })).estado, 400);
+  assert.equal((await costo({ monto: 1500000, se_debe_a: 'Vendedor' })).estado, 201);
+  assert.equal((await cuentas()).partes_listas, false);
+  for (const malas of [[5000, 5000], [5000, 4000, 500], [11000, -1000, 0]]) assert.equal((await partes(...malas)).estado, 400);
+  assert.equal((await partes(5000, 3000, 2000)).estado, 200);
+  let x = await cuentas();
+  assert.deepEqual([x.total, x.por_pagar], [2500000, 1500000]);
+  assert.deepEqual(await faltan(), [750000, 250000, 500000]);
+
+  // Paga un socio, paga la tienda y no se puede pagar de más.
+  const deuda = x.deudas[0].id;
+  const id = u();
+  for (let i = 0; i < 2; i++) assert.equal((await pagar({ uuid: id, deuda_id: deuda, monto: 600000, de_socio: socios[2] })).estado, 201);
+  assert.deepEqual(await faltan(), [750000, 250000, -100000]);
+  await pagar({ deuda_id: deuda, monto: 100000 });
+  assert.deepEqual(await faltan(), [700000, 220000, -120000]);
+  assert.equal((await pagar({ deuda_id: deuda, monto: 800001 })).estado, 409);
+  assert.equal((await pagar({ deuda_id: 999, monto: 1 })).estado, 404);
+
+  // De un socio a otro: baja uno y sube el otro, lo que se debe afuera no cambia.
+  assert.equal((await pagar({ de_socio: socios[0], a_socio: socios[0], monto: 5 })).estado, 400);
+  assert.equal((await pagar({ a_socio: socios[0], monto: 5 })).estado, 400);
+  await pagar({ de_socio: socios[1], a_socio: socios[2], monto: 120000 });
+  assert.deepEqual(await faltan(), [700000, 100000, 0]);
+
+  // Lo que se le debe al socio que salió también se reparte.
+  await pedir('POST', '/api/admin/deudas', { uuid: u(), a_quien: 'Socio 4', monto: 300001, fecha: f });
+  x = await cuentas();
+  assert.equal(x.por_pagar, 1100001);
+  assert.equal(x.socios[0].falta, 700000 + 150001);
+
+  // Nada con pagos se anula sin anular los pagos; al anularlos todo vuelve.
+  const conDeuda = (await pedir('GET', '/api/admin/inversiones')).datos.find((i) => i.se_debe_a === 'Vendedor' && !i.anulado_en);
+  assert.equal((await pedir('POST', `/api/admin/inversiones/${conDeuda.id}/anular`)).estado, 409);
+  assert.equal((await pedir('POST', `/api/admin/deudas/${deuda}/anular`)).estado, 409);
+  const m = (await pedir('GET', '/api/socios/movimientos')).datos.find((y) => y.pago_id);
+  assert.equal((await pedir('POST', `/api/socios/movimientos/${m.id}/anular`)).estado, 409);
+  assert.equal((await pedir('POST', `/api/admin/deudas/${x.deudas[0].id}/anular`)).estado, 200);
+  for (const p of x.pagos) assert.equal((await pedir('POST', `/api/admin/pagos/${p.id}/anular`)).estado, 200);
+  assert.deepEqual(await faltan(), [750000, 250000, 500000]);
+  assert.equal((await pedir('POST', `/api/admin/inversiones/${conDeuda.id}/anular`)).estado, 200);
+  assert.equal((await cuentas()).por_pagar, 0);
+
+  await partes(3333, 3333, 3334); // los centavos no se pierden
+  await cuentas();
 });
 
 test('cierres: siguen uno tras otro, cuadran y solo se anula el último', async () => {

@@ -52,6 +52,7 @@ En `/admin` (por ejemplo `https://inventario.tudominio.com/admin`), solo para el
 - **Ventas** y **Gastos** por periodo, con detalle. Todo se anula, nada se borra.
 - **Tienda**: lo que costó montarla. No se resta de la ganancia; el resumen dice cuánto se ha recuperado. La mercancía no va ahí.
 - **Socios**: cuánto puso y sacó cada uno. Si un socio paga un gasto o un costo de la tienda, se suma solo a lo que ha puesto.
+- **Deudas**: lo que falta pagar de la tienda o a un socio que salió, quién hace cada pago y cuánto le falta poner a cada socio según su parte. Pagar una deuda no baja la ganancia.
 - **Cierres** de caja: compara lo contado con lo vendido y dice cuánto sobra o falta. Cada cierre empieza donde terminó el anterior.
 
 ## Asistencia
