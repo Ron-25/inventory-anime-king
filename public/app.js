@@ -45,6 +45,7 @@ const ICONOS = {
   camara: 'M4 8.5h3l1.8-2.5h6.4L17 8.5h3V19H4zM12 16.5a3.2 3.2 0 100-6.4 3.2 3.2 0 000 6.4z',
   asistencia: 'M12 21a9 9 0 100-18 9 9 0 000 18zM12 7v5l3.5 2',
   equipo: 'M9 11a3.5 3.5 0 100-7 3.5 3.5 0 000 7zM2.5 20a6.5 6.5 0 0113 0M16 4.3a3.5 3.5 0 010 6.4M18.5 14.6a6.5 6.5 0 013 5.4',
+  socios: 'M3 11l4-4 5 3 5-3 4 4M7 7v6l5 5 5-5V7M10 13l2 2 2-2',
 };
 
 function plata(centavos) {
@@ -92,7 +93,7 @@ async function revisarPermisos() {
     if (JSON.stringify(nuevo) === JSON.stringify(yo)) return;
     yo = nuevo;
     document.querySelectorAll('dialog').forEach((d) => d.close());
-    await abrir({ ganancias: puede('ganancias.ver'), finanzas: puede('ganancias.ver'), equipo: yo.dueno }[vista] === false ? 'inventario' : vista);
+    await abrir({ ganancias: puede('ganancias.ver'), finanzas: puede('ganancias.ver'), equipo: yo.dueno, socios: puede('socios.ver') }[vista] === false ? 'inventario' : vista);
   } catch { /* se intenta de nuevo la próxima vez */ }
 }
 
@@ -159,11 +160,12 @@ async function abrir(cual) {
     !soloQr() && tab('inventario', 'Inventario'),
     puede('productos.crear') && h('button', { class: 'nuevo', onclick: nuevoProducto }, icono(ICONOS.nuevo), 'Nuevo'),
     !soloQr() && tab('movimientos', 'Movimientos'), puede('ganancias.ver') && tab('ganancias', 'Ganancias'),
-    puede('ganancias.ver') && tab('finanzas', 'Finanzas'), tab('asistencia', 'Asistencia'), yo.dueno && tab('equipo', 'Equipo'));
+    puede('ganancias.ver') && tab('finanzas', 'Finanzas'), tab('asistencia', 'Asistencia'), yo.dueno && tab('equipo', 'Equipo'),
+    puede('socios.ver') && !soloQr() && tab('socios', 'Socios'));
   raiz.replaceChildren(main, nav);
   scrollTo(0, 0);
   try {
-    const contenido = await { inventario: verInventario, movimientos: verMovimientos, ganancias: verGanancias, finanzas: verFinanzas, asistencia: verAsistencia, equipo: verEquipo }[cual]();
+    const contenido = await { inventario: verInventario, movimientos: verMovimientos, ganancias: verGanancias, finanzas: verFinanzas, asistencia: verAsistencia, equipo: verEquipo, socios: verSocios }[cual]();
     if (mio === turno && main.isConnected) main.append(...contenido);
   } catch (e) {
     if (mio === turno && main.isConnected) {
@@ -1429,6 +1431,85 @@ function hojaTurno(persona, turno, dia) {
       avisar('Turno eliminado');
       await abrir('asistencia');
     }));
+}
+
+// ---------- socios: saldos y movimientos ----------
+let parteSocios = 'saldos';
+const TIPOS_SOCIO = { aporte: 'Aporte', retiro: 'Retiro', gasto: 'Gasto', ajuste: 'Ajuste' };
+// Retiro resta; el ajuste ya trae su signo; aporte y gasto suman a favor del socio.
+const efectoSocio = (m) => (m.tipo === 'retiro' ? -m.monto : m.monto);
+const conSigno = (c) => `${c < 0 ? '−' : '+'}${plata(Math.abs(c))}`;
+async function verSocios() {
+  const [saldos, primeros] = await Promise.all([api('GET', '/socios/saldos'), api('GET', '/socios/movimientos')]);
+  const caja = h('div', { class: 'dia-caja' });
+  const botones = Object.entries({ saldos: 'Saldos', movimientos: 'Movimientos' }).map(([id, texto]) =>
+    h('button', { type: 'button', onclick: () => { parteSocios = id; pintar(); } }, texto));
+  const gestiona = puede('socios.gestionar');
+  const error = h('p', { class: 'error', role: 'alert' });
+  const lista = h('ul', { class: 'lista sin-foto' });
+  let ultimo;
+  const mas = h('button', { class: 'boton claro', onclick: () => enviar(mas, error, async () => agregar(await api('GET', `/socios/movimientos?antes=${ultimo}`))) }, 'Ver más');
+  function agregar(filas) {
+    lista.append(...filas.map((m) => h('li', { class: m.anulado_en && 'anulado' },
+      h('div', {}, h('strong', {}, m.socio),
+        h('span', { class: 'chapa' }, TIPOS_SOCIO[m.tipo] ?? m.tipo),
+        h('small', { class: 'suave' }, new Date(m.fecha).toLocaleDateString('es', { day: 'numeric', month: 'short', year: 'numeric' })),
+        m.nota && h('small', { class: 'suave' }, m.nota)),
+      h('div', { class: 'der' },
+        h('span', { class: `monto ${efectoSocio(m) < 0 ? 'pierde' : 'gana'}` }, conSigno(efectoSocio(m))),
+        m.anulado_en ? h('small', { class: 'suave' }, ' Anulado')
+          : m.gasto_id || m.inversion_id ? h('small', { class: 'suave' }, m.gasto_id ? 'Viene de Gastos' : 'Viene de Tienda')
+            : gestiona && h('button', { class: 'enlace', type: 'button', 'aria-label': `Anular ${TIPOS_SOCIO[m.tipo]} de ${m.socio}`, onclick: (e) => {
+              const b = e.currentTarget;
+              if (!b.dataset.seguro) { b.dataset.seguro = '1'; b.textContent = '¿Seguro?'; return; }
+              enviar(b, error, async () => { await api('POST', `/socios/movimientos/${m.id}/anular`); avisar('Movimiento anulado'); await abrir('socios'); });
+            } }, 'Anular')))));
+    ultimo = filas.at(-1)?.id;
+    mas.hidden = filas.length < 50;
+  }
+  agregar(primeros);
+  function pintar() {
+    botones.forEach((b, i) => b.setAttribute('aria-pressed', String(['saldos', 'movimientos'][i] === parteSocios)));
+    if (parteSocios === 'saldos') {
+      return caja.replaceChildren(saldos.length
+        ? h('div', { class: 'dia-caja' }, saldos.map((s) => h('section', { class: 'tarjeta' }, h('h2', {}, s.nombre),
+          h('dl', { class: 'leyenda' }, h('div', { class: 'fila' }, h('dt', {}, 'Saldo neto'),
+            h('dd', { class: s.saldo < 0 ? 'pierde' : 'gana' }, `${s.saldo < 0 ? '−' : ''}${plata(Math.abs(s.saldo))}`))))))
+        : h('div', { class: 'vacio tarjeta' }, h('p', {}, 'Todavía no hay socios.')));
+    }
+    caja.replaceChildren(
+      gestiona && saldos.length && h('button', { class: 'boton', onclick: () => hojaMovimientoSocio(saldos) }, 'Nuevo movimiento'),
+      primeros.length ? h('section', { class: 'tarjeta' }, lista, mas) : h('div', { class: 'vacio tarjeta' }, h('p', {}, 'Aquí verás cada aporte, retiro, gasto y ajuste de los socios.')),
+      error);
+  }
+  pintar();
+  return [h('h1', {}, 'Socios'), h('div', { class: 'opciones', role: 'group', 'aria-label': 'Sección' }, botones), caja, !yo.dueno && pieSesion()].filter(Boolean);
+}
+
+function hojaMovimientoSocio(socios) {
+  const id = uuid(); // si la señal falla y se reintenta, no se anota dos veces
+  const error = h('p', { class: 'error', role: 'alert' });
+  const boton = h('button', { class: 'boton' }, 'Guardar');
+  const socio = h('select', { required: true }, socios.map((s) => h('option', { value: s.id }, s.nombre)));
+  const tipo = h('select', { required: true, onchange: () => { sentidoCampo.hidden = tipo.value !== 'ajuste'; } },
+    Object.entries(TIPOS_SOCIO).map(([v, t]) => h('option', { value: v }, t)));
+  const sentido = h('select', {}, h('option', { value: '1' }, 'A favor del socio'), h('option', { value: '-1' }, 'En contra del socio'));
+  const sentidoCampo = h('label', { hidden: true }, 'El ajuste es', sentido);
+  const monto = h('input', { required: true, inputmode: 'decimal', autocomplete: 'off', placeholder: '0' });
+  const nota = h('input', { maxlength: 500, autocomplete: 'off', placeholder: 'Opcional' });
+  const d = hoja('Nuevo movimiento', h('form', { onsubmit: (e) => {
+    e.preventDefault();
+    enviar(boton, error, async () => {
+      const c = aCentavos(monto.value);
+      if (!c) throw new Error('Revisa el monto.');
+      await api('POST', '/socios/movimientos', { uuid: id, socio_id: Number(socio.value), tipo: tipo.value,
+        monto: tipo.value === 'ajuste' ? c * Number(sentido.value) : c, nota: nota.value });
+      d.close();
+      avisar('Movimiento guardado');
+      parteSocios = 'movimientos';
+      await abrir('socios');
+    });
+  } }, h('label', {}, 'Socio', socio), h('label', {}, 'Tipo', tipo), sentidoCampo, h('label', {}, 'Monto', monto), h('label', {}, 'Nota', nota), error, boton));
 }
 
 // ---------- equipo: usuarios y roles ----------
