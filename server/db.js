@@ -88,6 +88,55 @@ export function abrirDb(dirDatos) {
     ) STRICT;
     CREATE INDEX IF NOT EXISTS turnos_fecha ON turnos(entrada);
     CREATE INDEX IF NOT EXISTS turnos_usuario ON turnos(usuario_id, entrada);
+    -- Socios: cada movimiento se anota a mano tal cual; el saldo solo suma.
+    CREATE TABLE IF NOT EXISTS socios (
+      id INTEGER PRIMARY KEY,
+      nombre TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      activo INTEGER NOT NULL DEFAULT 1
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS movimientos_socio (
+      id INTEGER PRIMARY KEY,
+      socio_id INTEGER NOT NULL REFERENCES socios(id),
+      tipo TEXT NOT NULL CHECK (tipo IN ('aporte', 'retiro', 'gasto', 'ajuste')),
+      monto INTEGER NOT NULL CHECK (monto <> 0 AND (tipo = 'ajuste' OR monto > 0)), -- ajuste: + a favor, - en contra
+      fecha INTEGER NOT NULL,
+      nota TEXT,
+      creado_por INTEGER REFERENCES usuarios(id) ON DELETE SET NULL,
+      creado_en INTEGER NOT NULL,
+      anulado_en INTEGER,
+      uuid TEXT UNIQUE,
+      gasto_id INTEGER UNIQUE REFERENCES gastos_generales(id), -- nació de un gasto o de un costo de la tienda que pagó el socio
+      inversion_id INTEGER UNIQUE REFERENCES inversiones(id)
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS mov_socio ON movimientos_socio(socio_id, id);
+    -- Lo que costó montar la tienda. No se resta de la ganancia: se compara con ella para saber cuánto se ha recuperado.
+    CREATE TABLE IF NOT EXISTS inversiones (
+      id INTEGER PRIMARY KEY,
+      uuid TEXT NOT NULL UNIQUE,
+      concepto TEXT NOT NULL,
+      monto INTEGER NOT NULL CHECK (monto > 0),
+      fecha INTEGER NOT NULL,
+      creado_por INTEGER REFERENCES usuarios(id) ON DELETE SET NULL,
+      creado_en INTEGER NOT NULL,
+      anulado_en INTEGER
+    ) STRICT;
+    -- Cierres de caja. Cada uno empieza donde terminó el anterior, así ninguna venta queda por fuera.
+    CREATE TABLE IF NOT EXISTS cierres (
+      id INTEGER PRIMARY KEY,
+      uuid TEXT NOT NULL UNIQUE,
+      desde INTEGER NOT NULL,
+      hasta INTEGER NOT NULL,
+      ventas INTEGER NOT NULL,        -- lo que anotó el sistema en ese momento
+      unidades INTEGER NOT NULL,
+      fondo INTEGER NOT NULL,         -- con cuánto empezó la caja
+      efectivo INTEGER NOT NULL,      -- lo contado, con el fondo adentro
+      tarjeta INTEGER NOT NULL,
+      transferencia INTEGER NOT NULL,
+      salidas INTEGER NOT NULL,       -- lo que se sacó de la caja
+      nota TEXT NOT NULL DEFAULT '',
+      creado_por INTEGER REFERENCES usuarios(id) ON DELETE SET NULL,
+      anulado_en INTEGER
+    ) STRICT;
   `);
   return db;
 }

@@ -6,6 +6,7 @@ let yo = { nombre: '', rol: '', dueno: false, permisos: [] };
 // Solo decide qué se muestra; el servidor revisa cada permiso por su cuenta.
 const puede = (permiso) => yo.permisos.includes(permiso);
 let vista = 'inventario';
+let admin = null; // las secciones de /admin, solo en esa dirección
 let busqueda = '';
 let periodo = 'hoy';
 let filtro = 'todos';
@@ -147,6 +148,7 @@ let turno = 0;
 // La cuenta de la pantalla de la tienda solo muestra el QR.
 const soloQr = () => yo.permisos.length === 1 && puede('asistencia.qr');
 async function abrir(cual) {
+  if (admin) return abrirAdmin(cual);
   if (soloQr()) cual = 'asistencia';
   vista = cual;
   const mio = ++turno;
@@ -166,6 +168,28 @@ async function abrir(cual) {
   } catch (e) {
     if (mio === turno && main.isConnected) {
       main.append(h('div', { class: 'vacio tarjeta' }, h('p', {}, e.message), h('button', { class: 'boton', onclick: () => abrir(cual) }, 'Reintentar')));
+    }
+  }
+}
+// /admin: el mismo marco con las secciones del dueño, que viven en admin.js.
+async function abrirAdmin(cual) {
+  if (!yo.dueno) {
+    return raiz.replaceChildren(h('div', { class: 'vacio' }, h('h1', {}, 'Solo para el dueño'), h('p', {}, `Entraste como ${yo.nombre}. Este panel lo ve únicamente el dueño.`),
+      h('a', { class: 'boton enlace-boton', href: '/' }, 'Ir a la tienda'), pieSesion()));
+  }
+  vista = admin.secciones[cual] ? cual : 'resumen';
+  const mio = ++turno;
+  const main = h('main', {}, h('header', { class: 'tope' }, h('img', { src: '/logo.webp', width: 554, height: 140, alt: 'Anime King' })));
+  raiz.replaceChildren(main, h('nav', { class: 'nav', 'aria-label': 'Administración' },
+    h('img', { src: '/logo.webp', width: 554, height: 140, alt: '' }),
+    Object.entries(admin.secciones).map(([id, s]) => h('button', { 'aria-current': vista === id && 'page', onclick: () => abrir(id) }, icono(s.icono), s.nombre))));
+  scrollTo(0, 0);
+  try {
+    const contenido = await admin.secciones[vista].ver();
+    if (mio === turno && main.isConnected) main.append(...contenido.filter(Boolean), pieSesion());
+  } catch (e) {
+    if (mio === turno && main.isConnected) {
+      main.append(h('div', { class: 'vacio tarjeta' }, h('p', {}, e.message), h('button', { class: 'boton', onclick: () => abrir(vista) }, 'Reintentar')));
     }
   }
 }
@@ -863,6 +887,7 @@ const ICONO_GASTO = 'M4 6h16v12H4zM4 10h16M8 15h3';
 
 // La sección de socios es opcional: si el servidor aún no la tiene (o no hay permiso), simplemente no se muestra.
 async function saldosSocios() {
+  if (!puede('socios.ver')) return null;
   try {
     const r = await api('GET', '/socios/saldos');
     const lista = Array.isArray(r) ? r : Array.isArray(r?.saldos) ? r.saldos : Array.isArray(r?.socios) ? r.socios : null;
@@ -958,6 +983,7 @@ function nuevoGasto() {
 }
 
 const pieSesion = () => h('div', { class: 'pie seccion' }, h('span', { class: 'suave' }, `Entraste como ${yo.nombre}`),
+  yo.dueno && h('a', { class: 'enlace irse', href: admin ? '/' : '/admin' }, admin ? 'Volver a la tienda' : 'Administración'),
   h('button', { class: 'enlace', onclick: async () => { try { await api('POST', '/salir'); pantallaEntrar(); } catch (e) { avisar(e.message); } } }, 'Salir'));
 
 // ---------- asistencia ----------
@@ -1286,6 +1312,7 @@ function tomarCodigo() {
   if (location.hash.startsWith('#qr=')) history.replaceState(null, '', location.pathname);
 }
 async function inicio() {
+  if (admin) return abrir('resumen');
   if (!codigoPendiente) return abrir('inventario');
   const codigo = codigoPendiente;
   codigoPendiente = null;
@@ -1527,5 +1554,9 @@ async function arrancar() {
       raiz.replaceChildren(h('div', { class: 'vacio' }, h('p', {}, e.message), h('button', { class: 'boton', onclick: arrancar }, 'Reintentar')));
     }
   }
+}
+if (/^\/admin\/?$/.test(location.pathname)) {
+  document.title = 'Anime King: administración';
+  admin = (await import('/admin.js')).default({ h, icono, ICONOS, api, hoja, enviar, avisar, plata, aCentavos, aTexto, uuid, imagen, abrir, anular, inicioDe, PERIODOS, CATEGORIAS_GASTO, mayuscula, horaDe });
 }
 arrancar();

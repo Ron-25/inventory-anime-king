@@ -320,6 +320,17 @@ legend + * { clear: both; }
 .qr { display: grid; justify-items: center; gap: 14px; margin-top: 8px; text-align: center; }
 .qr img { width: min(100%, 60dvh, 480px); height: auto; aspect-ratio: 1; border-radius: 16px; }
 
+/* Administración */
+.irse { display: grid; place-items: center; margin-left: auto; color: inherit; }
+.enlace-boton { display: grid; place-items: center; text-decoration: none; max-width: 300px; }
+.avance { height: 14px; margin: 12px 0; border-radius: 99px; background: var(--gris); overflow: hidden; }
+.avance i { display: block; height: 100%; border-radius: 99px; background: var(--g1); }
+.sin-foto li { grid-template-columns: 1fr auto; }
+.cuentas, .grande.total { margin-block: 14px; }
+.sin-foto small { display: block; }
+.cuadre { padding: 14px 16px; border-radius: 18px; background: var(--gris); display: grid; gap: 4px; }
+.cuadre strong { font-size: 1.15rem; }
+
 #aviso {
   position: fixed; z-index: 20; inset: auto 12px calc(var(--nav) + 4px); margin: 0 auto; max-width: 456px;
   display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 20px; min-height: 54px;
