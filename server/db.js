@@ -167,6 +167,8 @@ export function abrirDb(dirDatos) {
   const agregar = (tabla, columna, tipo) => {
     if (!db.pragma(`table_info(${tabla})`).some((c) => c.name === columna)) db.exec(`ALTER TABLE ${tabla} ADD COLUMN ${columna} ${tipo}`);
   };
+  agregar('turnos', 'almuerzo_inicio', 'INTEGER');
+  agregar('turnos', 'almuerzo_fin', 'INTEGER');
   agregar('socios', 'parte', 'INTEGER'); // centésimas de 1%: 3333 es 33.33%
   agregar('movimientos_socio', 'pago_id', 'INTEGER REFERENCES pagos(id)');
   return db;

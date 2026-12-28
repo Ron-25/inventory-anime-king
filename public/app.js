@@ -1018,7 +1018,19 @@ function nombreRango(tipo, n, [a, b]) {
 }
 const horaDe = (ms) => new Date(ms).toLocaleTimeString('es', { hour: 'numeric', minute: '2-digit' });
 const diaDe = (ms) => mayuscula(new Date(ms).toLocaleDateString('es', { weekday: 'long', day: 'numeric', month: 'short' }));
-const duracion = (t, ahora) => (t.salida ?? (t.en_curso ? ahora : t.entrada)) - t.entrada; // una salida olvidada no suma
+const enAlmuerzo = (t) => !!t.almuerzo_inicio && !t.almuerzo_fin;
+const duracion = (t, ahora) => { // sin contar el almuerzo
+  const fin = t.salida ?? (t.en_curso ? ahora : null);
+  if (fin === null) return 0; // una salida olvidada no suma
+  return fin - t.entrada - (t.almuerzo_inicio ? (t.almuerzo_fin ?? fin) - t.almuerzo_inicio : 0);
+};
+// Lo que se puede marcar ahora, primero lo que toca.
+const MARCAS = { entrada: 'entrada', almuerzo: 'comienzo del almuerzo', regreso: 'fin del almuerzo', salida: 'salida' };
+const marcasDe = (t) => (!t ? ['entrada'] : enAlmuerzo(t) ? ['regreso', 'salida'] : t.almuerzo_inicio ? ['salida'] : ['almuerzo', 'salida']);
+const botonesMarca = (t, alTocar) => marcasDe(t).map((tipo, i) => {
+  const b = h('button', { type: 'button', class: `boton ${i ? 'claro' : ''}`, onclick: () => alTocar(tipo, b) }, `Marcar ${MARCAS[tipo]}`);
+  return b;
+});
 const enHoras = (ms) => {
   const m = Math.floor(ms / 60000);
   return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`;
@@ -1026,7 +1038,7 @@ const enHoras = (ms) => {
 const sumar = (turnos, ahora) => turnos.reduce((n, t) => n + duracion(t, ahora), 0);
 const contarDias = (turnos) => new Set(turnos.map((t) => new Date(t.entrada).toDateString())).size;
 const enDias = (n) => `${n} ${n === 1 ? 'día' : 'días'}`;
-const chapaTurno = (t) => (t.salida !== null ? null : h('span', { class: `chapa ${t.en_curso ? '' : 'perdida'}` }, t.en_curso ? 'Trabajando' : 'Falta la salida'));
+const chapaTurno = (t) => (t.salida !== null ? null : h('span', { class: `chapa ${t.en_curso ? '' : 'perdida'}` }, t.en_curso ? (enAlmuerzo(t) ? 'En almuerzo' : 'Trabajando') : 'Falta la salida'));
 const horasTurno = (t) => (t.salida !== null ? `${horaDe(t.entrada)} a ${horaDe(t.salida)}` : `Entró ${horaDe(t.entrada)}`);
 
 // ----- turnos programados y pago por hora -----
@@ -1218,6 +1230,7 @@ function hojaCondicion(g) {
 
 const listaTurnos = (turnos, ahora, corregir, g) => h('ul', { class: 'lista turnos' }, turnos.toReversed().map((t) => h('li', {},
   h('div', {}, h('strong', {}, diaDe(t.entrada)), h('small', { class: 'suave' }, horasTurno(t)),
+    t.almuerzo_inicio && h('small', { class: 'suave' }, t.almuerzo_fin ? `Almuerzo: ${horaDe(t.almuerzo_inicio)} a ${horaDe(t.almuerzo_fin)}` : `Almuerzo desde ${horaDe(t.almuerzo_inicio)}`),
     t.anotado_por && h('small', { class: 'suave' }, `Anotado por ${t.anotado_por}`), chapaTurno(t), tardanza(g, t, turnos)),
   h('div', { class: 'der' }, t.salida !== null || t.en_curso ? enHoras(duracion(t, ahora)) : '',
     t.pago ? h('small', { class: 'suave' }, plata(t.pago)) : null,
@@ -1249,7 +1262,7 @@ function pantallaQr() {
     }, 8000);
   }
   renovar();
-  return h('div', { class: 'qr' }, h('p', {}, 'Escanéalo con tu celular al llegar y al irte.'), img, nota);
+  return h('div', { class: 'qr' }, h('p', {}, 'Escanéalo con tu celular al llegar, en el almuerzo y al irte.'), img, nota);
 }
 
 let lectorQr;
@@ -1264,7 +1277,7 @@ function escanearQr(tipo) {
   const video = h('video', { autoplay: true, muted: true, playsinline: true, 'aria-hidden': 'true' });
   video.muted = true;
   const zona = h('div', {}, h('div', { class: 'visor' }, video, h('div', { class: 'cuadro' }), h('p', { class: 'pista' }, 'Apunta al QR de la tienda')));
-  const d = hoja(`Marcar ${tipo}`, zona, error);
+  const d = hoja(`Marcar ${MARCAS[tipo]}`, zona, error);
   d.classList.add('camara');
   d.addEventListener('close', () => flujo?.getTracks().forEach((t) => t.stop()));
   const lienzo = h('canvas');
@@ -1321,9 +1334,19 @@ async function inicio() {
   try {
     const [a, b] = fechasDe('dia', 0);
     const { mio, ahora } = await api('GET', `/asistencia?desde=${+a}&hasta=${+b}`);
-    // Escanear dos veces seguidas al llegar no debe marcar la salida.
-    if (mio && ahora - mio.entrada < 5 * 60000) return avisar(`Tu entrada ya está marcada: ${horaDe(mio.entrada)}`);
-    await marcar(mio ? 'salida' : 'entrada', null, codigo);
+    // Escanear dos veces seguidas no debe marcar lo que sigue.
+    const ultima = mio && Math.max(mio.entrada, mio.almuerzo_inicio ?? 0, mio.almuerzo_fin ?? 0);
+    if (mio && ahora - ultima < 5 * 60000) {
+      return avisar(`${ultima === mio.almuerzo_fin ? 'El fin de tu almuerzo' : ultima === mio.almuerzo_inicio ? 'El comienzo de tu almuerzo' : 'Tu entrada'} ya se marcó: ${horaDe(ultima)}`);
+    }
+    // Si todavía no almuerza, puede ser el almuerzo o la salida: se pregunta.
+    if (mio && !mio.almuerzo_inicio) {
+      const error = h('p', { class: 'error', role: 'alert' });
+      const d = hoja('¿Qué quieres marcar?', h('div', { class: 'acciones' },
+        botonesMarca(mio, (tipo, b) => enviar(b, error, async () => { await marcar(tipo, null, codigo); d.close(); }))), error);
+      return;
+    }
+    await marcar(marcasDe(mio)[0], null, codigo);
   } catch (e) { avisar(e.message); }
 }
 tomarCodigo();
@@ -1336,11 +1359,11 @@ async function verAsistencia() {
   const fechas = fechasDe(rango, salto);
   const { ahora, gente, turnos, mio } = await api('GET', `/asistencia?desde=${+fechas[0]}&hasta=${+fechas[1]}`);
   const mover = (tipo, n) => { rango = tipo; salto = n; abrir('asistencia'); };
-  const boton = h('button', { class: 'boton', onclick: () => escanearQr(mio ? 'salida' : 'entrada') }, mio ? 'Marcar salida' : 'Marcar entrada');
   const toca = !todos && turnoDe(gente[0], medianoche(ahora));
-  const miTurno = !yo.dueno && h('section', { class: 'tarjeta marcar' }, h('h2', {}, mio ? 'Estás trabajando' : 'Tu turno'),
-    h('p', { class: 'suave' }, mio ? `Entraste a las ${horaDe(mio.entrada)}. Llevas ${enHoras(ahora - mio.entrada)}.` : 'Al llegar, escanea el QR de la tienda. La hora se anota sola.'),
-    toca && h('p', {}, `Hoy te toca de ${horaMinuto(toca[0])} a ${horaMinuto(toca[1])}.`), boton);
+  const miTurno = !yo.dueno && h('section', { class: 'tarjeta marcar' }, h('h2', {}, !mio ? 'Tu turno' : enAlmuerzo(mio) ? 'Estás en tu almuerzo' : 'Estás trabajando'),
+    h('p', { class: 'suave' }, mio ? `Entraste a las ${horaDe(mio.entrada)}. Llevas ${enHoras(duracion({ ...mio, en_curso: true }, ahora))} de trabajo.` : 'Al llegar, escanea el QR de la tienda. La hora se anota sola.'),
+    mio?.almuerzo_inicio && h('p', { class: 'suave' }, mio.almuerzo_fin ? `Almorzaste de ${horaDe(mio.almuerzo_inicio)} a ${horaDe(mio.almuerzo_fin)}.` : `Empezaste el almuerzo a las ${horaDe(mio.almuerzo_inicio)}. Al volver, marca el fin.`),
+    toca && h('p', {}, `Hoy te toca de ${horaMinuto(toca[0])} a ${horaMinuto(toca[1])}.`), h('div', { class: 'acciones' }, botonesMarca(mio, escanearQr)));
   const controles = h('section', { class: 'tarjeta' },
     h('div', { class: 'opciones', role: 'group', 'aria-label': 'Periodo' }, Object.entries(RANGOS).filter(([id]) => todos || id !== 'dia').map(([id, texto]) =>
       h('button', { type: 'button', 'aria-pressed': String(id === rango), onclick: () => mover(id, 0) }, texto))),
@@ -1362,10 +1385,11 @@ async function verAsistencia() {
       yo.dueno && !salto && h('button', { class: 'boton', onclick: () => abrir('equipo') }, 'Ir a Equipo')));
   } else {
     const vinieron = new Set(turnos.map((t) => t.usuario_id)).size;
-    const trabajando = turnos.filter((t) => t.en_curso).length;
+    const almorzando = turnos.filter((t) => t.en_curso && enAlmuerzo(t)).length;
+    const trabajando = turnos.filter((t) => t.en_curso).length - almorzando;
     const total = sumarPago(turnos);
     partes.push(
-      h('p', { class: 'suave' }, `${vinieron} de ${gente.length} con asistencia${trabajando ? `, ${trabajando} trabajando ahora` : ''}`),
+      h('p', { class: 'suave' }, `${vinieron} de ${gente.length} con asistencia${trabajando ? `, ${trabajando} trabajando ahora` : ''}${almorzando ? `, ${almorzando} en almuerzo` : ''}`),
       total !== null && h('section', { class: 'tarjeta total-pago' }, h('span', {}, 'Total a pagar'), h('strong', { class: 'grande' }, plata(total))),
       h('ul', { class: 'tarjeta filas' }, gente.map((g) => {
         const suyos = turnos.filter((t) => t.usuario_id === g.id);
@@ -1382,22 +1406,21 @@ async function verAsistencia() {
 
 async function marcar(tipo, persona, codigo) {
   await api('POST', '/asistencia/marcar', { tipo, codigo, usuario_id: persona?.id });
-  avisar(`${tipo === 'entrada' ? 'Entrada' : 'Salida'} marcada${persona ? `: ${persona.nombre}` : ''}`);
+  avisar(`Se marcó: ${MARCAS[tipo]}${persona ? `, ${persona.nombre}` : ''}`);
   await abrir('asistencia');
 }
 
 function hojaAsistencia(persona, turnos, ahora, [desde, hasta]) {
   const error = h('p', { class: 'error', role: 'alert' });
   const actual = persona.id !== yo.id && ahora >= +desde && ahora < +hasta; // lo propio va con el QR
-  const tipo = turnos.some((t) => t.en_curso) ? 'salida' : 'entrada';
-  const boton = h('button', { type: 'button', class: 'boton', onclick: () => enviar(boton, error, async () => { await marcar(tipo, persona); d.close(); }) }, `Marcar ${tipo} ahora`);
+  const botones = botonesMarca(turnos.find((t) => t.en_curso), (tipo, b) => enviar(b, error, async () => { await marcar(tipo, persona); d.close(); }));
   const editar = (t) => { d.close(); hojaTurno(persona, t, desde); };
   const d = hoja(persona.nombre,
     turnos.length
       ? h('div', {}, h('p', { class: 'suave' }, `${enDias(contarDias(turnos))}, ${enHoras(sumar(turnos, ahora))} en total${sumarPago(turnos) !== null ? `. A pagar: ${plata(sumarPago(turnos))}` : ''}`), listaTurnos(turnos, ahora, editar, persona))
       : h('p', { class: 'suave' }, 'No hay turnos en estas fechas.'),
     error,
-    persona.activo && h('div', { class: 'acciones' }, actual && boton,
+    persona.activo && h('div', { class: 'acciones' }, actual && botones,
       h('button', { type: 'button', class: 'boton claro', onclick: () => editar(null) }, 'Agregar turno a mano')));
 }
 
@@ -1410,10 +1433,12 @@ function hojaTurno(persona, turno, dia) {
   const boton = h('button', { class: 'boton' }, turno ? 'Guardar cambios' : 'Agregar turno');
   const entrada = campo(turno?.entrada, true, `${aCampo(+dia).slice(0, 10)}T09:00`);
   const salida = campo(turno?.salida, false);
+  const come = campo(turno?.almuerzo_inicio, false), vuelve = campo(turno?.almuerzo_fin, false);
   const d = hoja(turno ? `Corregir: ${persona.nombre}` : `Turno de ${persona.nombre}`, h('form', { onsubmit: (e) => {
     e.preventDefault();
     enviar(boton, error, async () => {
-      const datos = { usuario_id: persona.id, entrada: leer(entrada, turno?.entrada), salida: leer(salida, turno?.salida) };
+      const datos = { usuario_id: persona.id, entrada: leer(entrada, turno?.entrada), salida: leer(salida, turno?.salida),
+        almuerzo_inicio: leer(come, turno?.almuerzo_inicio), almuerzo_fin: leer(vuelve, turno?.almuerzo_fin) };
       await (turno ? api('PUT', `/asistencia/turnos/${turno.id}`, datos) : api('POST', '/asistencia/turnos', datos));
       d.close();
       avisar(turno ? 'Turno corregido' : 'Turno agregado');
@@ -1421,6 +1446,8 @@ function hojaTurno(persona, turno, dia) {
     });
   } },
     h('label', {}, 'Entrada', entrada),
+    h('label', {}, 'Comienzo del almuerzo', come),
+    h('label', {}, 'Fin del almuerzo', vuelve, h('small', { class: 'suave' }, 'Si no almorzó, deja los dos vacíos.')),
     h('label', {}, 'Salida', salida, h('small', { class: 'suave' }, 'Déjala vacía si todavía no ha salido.')),
     error, boton),
     turno && delicado('Eliminar turno', 'Toca otra vez para eliminar', error, async () => {

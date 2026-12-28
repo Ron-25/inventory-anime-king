@@ -57,7 +57,7 @@ En `/admin` (por ejemplo `https://inventario.tudominio.com/admin`), solo para el
 
 ## Asistencia
 
-En la tienda se muestra un QR que cambia cada 15 segundos. Cada colaborador entra con su usuario, toca **Marcar entrada** o **Marcar salida** y lo escanea (también sirve la cámara normal del celular). La hora la pone el servidor.
+En la tienda se muestra un QR que cambia cada 15 segundos. Cada colaborador entra con su usuario, toca lo que va a marcar (entrada, comienzo del almuerzo, fin del almuerzo o salida) y lo escanea (también sirve la cámara normal del celular). La hora la pone el servidor.
 
 Para la pantalla de la tienda (tablet, computadora o celular viejo):
 
@@ -69,7 +69,8 @@ El código vence a los 45 segundos o menos, así que una foto guardada no sirve.
 - El dueño ve a todos por día, semana, quincena (1 al 15 y 16 a fin de mes) o mes, con días y horas. Puede marcar por alguien, agregar un turno o corregirlo, y queda anotado quién lo hizo.
 - En **Turnos y pago por hora** se ponen los días, las horas y cuánto gana cada quien. Con eso la app avisa quién llegó tarde (más de 10 minutos) o no vino.
 - En **Agregar horas pasadas** se carga de una vez lo que alguien ya trabajó en una quincena.
-- **A pagar** = horas marcadas × pago por hora, por minuto trabajado. Si cambia el pago, lo trabajado antes de la fecha elegida no se altera. No se resta de Ganancias ni de Finanzas.
+- El almuerzo no cuenta como trabajado ni se paga. Es uno por turno; si alguien no lo marca, no se descuenta nada. Si se va sin marcar el fin, el almuerzo termina con la salida.
+- **A pagar** = horas marcadas sin el almuerzo × pago por hora, por minuto trabajado. Si cambia el pago, lo trabajado antes de la fecha elegida no se altera. No se resta de Ganancias ni de Finanzas.
 - El pago solo lo ve el dueño o quien tenga el permiso **Turnos y pago por hora**.
 - Otro rol puede llevar la asistencia con el permiso **Llevar la asistencia de todos**. Sin él, cada quien ve y marca solo lo suyo.
 - Si alguien olvida la salida, a las 16 horas el turno queda como **Falta la salida** y no suma horas hasta corregirlo.

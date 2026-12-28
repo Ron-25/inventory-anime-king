@@ -399,6 +399,56 @@ test('asistencia: cada quien marca lo suyo y el dueño lleva la de todos', async
   assert.equal((await lista()).gente.find((g) => g.nombre === 'teo').activo, false);
 });
 
+test('almuerzo: se marca dentro del turno, no se paga y se puede corregir', async () => {
+  const M = 60e3, reloj = Date.now, inicio = reloj() - 10 * 60 * M;
+  await pedir('POST', '/api/usuarios', { nombre: 'luz', clave: 'luz-de-prueba', rol_id: 2 });
+  const id = db.prepare("SELECT id FROM usuarios WHERE nombre = 'luz'").pluck().get();
+  const dueno = cookie;
+  const luz = (await pedir('POST', '/api/entrar', { usuario: 'luz', clave: 'luz-de-prueba' }, { cookie: '' })).headers.get('set-cookie').split(';')[0];
+  await pedir('PUT', `/api/asistencia/condiciones/${id}`, { desde: inicio - M, pago_hora: 600, semana: Array(7).fill(null) });
+  const a = async (min, f) => { Date.now = () => inicio + min * M; try { return await f(); } finally { Date.now = reloj; } };
+  const marcar = (min, tipo) => a(min, async () => (await pedir('POST', '/api/asistencia/marcar', { tipo, usuario_id: id })).estado);
+  const turno = (min) => a(min, async () => (await pedir('GET', `/api/asistencia?desde=${inicio - 60 * M}&hasta=${inicio + 700 * M}`)).datos.turnos.find((t) => t.usuario_id === id));
+  assert.equal(await marcar(0, 'almuerzo'), 409); // sin entrada no hay almuerzo
+  assert.equal(await marcar(0, 'entrada'), 201);
+  assert.equal(await marcar(1, 'regreso'), 409);
+  assert.equal(await marcar(60, 'almuerzo'), 201);
+  assert.equal(await marcar(70, 'almuerzo'), 409);
+  assert.equal((await turno(90)).pago, 600); // en el almuerzo la cuenta se detiene
+  assert.equal(await marcar(90, 'regreso'), 201);
+  assert.equal(await marcar(95, 'regreso'), 409);
+  assert.equal(await marcar(95, 'almuerzo'), 409); // uno por turno
+  assert.equal((await turno(150)).pago, 1200);
+  assert.equal(await marcar(210, 'salida'), 201);
+  let t = await turno(300);
+  assert.equal(t.pago, 1800); // 3 h 30 min menos 30 de almuerzo
+  assert.deepEqual([t.almuerzo_inicio, t.almuerzo_fin], [inicio + 60 * M, inicio + 90 * M]);
+
+  const corregir = async (o) => (await pedir('PUT', `/api/asistencia/turnos/${t.id}`, { entrada: t.entrada, salida: t.salida, ...o })).estado;
+  for (const malo of [{ almuerzo_fin: null }, { almuerzo_inicio: null }, { almuerzo_inicio: t.entrada - M }, { almuerzo_fin: t.salida + M }, { almuerzo_fin: t.almuerzo_inicio - M }, { almuerzo_fin: 'x' }]) {
+    assert.equal(await corregir(malo), 400, JSON.stringify(malo));
+  }
+  assert.equal(await corregir({}), 200);
+  assert.equal((await turno(300)).pago, 1800); // sin mandar el almuerzo, se conserva
+  assert.equal(await corregir({ almuerzo_fin: t.almuerzo_inicio + 60 * M }), 200);
+  assert.equal((await turno(300)).pago, 1500);
+  assert.equal(await corregir({ almuerzo_inicio: null, almuerzo_fin: null }), 200);
+  assert.equal((await turno(300)).pago, 2100);
+  await pedir('DELETE', `/api/asistencia/turnos/${t.id}`);
+
+  // Se va sin volver del almuerzo: termina con la salida.
+  await marcar(300, 'entrada');
+  await marcar(360, 'almuerzo');
+  await marcar(400, 'salida');
+  t = await turno(500);
+  assert.deepEqual([t.pago, t.almuerzo_fin], [600, t.salida]);
+
+  // Lo propio pide el QR, también en el almuerzo.
+  cookie = luz;
+  for (const tipo of ['almuerzo', 'regreso']) assert.equal((await pedir('POST', '/api/asistencia/marcar', { tipo })).estado, 400);
+  cookie = dueno;
+});
+
 test('una base de la versión anterior se convierte sin perder usuarios, sesiones ni historial', () => {
   const vieja = fs.mkdtempSync(path.join(os.tmpdir(), 'ak-'));
   const d = abrirDb(vieja);

@@ -477,7 +477,7 @@ export function crearApp({ db, dirDatos, seguro = true, proxy = false, moneda = 
     if (!u) throw new ErrorUsuario('Ese colaborador no está en la lista.', 404);
     return u;
   };
-  const turnoAbierto = db.prepare('SELECT id, entrada FROM turnos WHERE usuario_id = ? AND salida IS NULL AND entrada > ? ORDER BY entrada DESC LIMIT 1');
+  const turnoAbierto = db.prepare('SELECT id, entrada, almuerzo_inicio, almuerzo_fin FROM turnos WHERE usuario_id = ? AND salida IS NULL AND entrada > ? ORDER BY entrada DESC LIMIT 1');
 
   api.get('/asistencia', (req, res) => {
     const ahora = Date.now();
@@ -488,7 +488,7 @@ export function crearApp({ db, dirDatos, seguro = true, proxy = false, moneda = 
     const solo = req.puede('asistencia.todos') ? null : req.usuario.id;
     // Un turno cuenta el día en que empezó. Si alguien entró anoche y sigue, también sale hoy.
     const turnos = db.prepare(`
-      SELECT t.id, t.usuario_id, t.entrada, t.salida, a.nombre AS anotado_por
+      SELECT t.id, t.usuario_id, t.entrada, t.salida, t.almuerzo_inicio, t.almuerzo_fin, a.nombre AS anotado_por
       FROM turnos t LEFT JOIN usuarios a ON a.id = t.anotado_por
       WHERE (@solo IS NULL OR t.usuario_id = @solo)
         AND ((t.entrada >= @desde AND t.entrada < @hasta)
@@ -506,7 +506,10 @@ export function crearApp({ db, dirDatos, seguro = true, proxy = false, moneda = 
         // Vale el pago de la fecha del turno; lo anterior al primer pago anotado usa ese primero.
         const con = (condiciones.get(t.usuario_id) ?? []).filter((c) => c.pago_hora);
         const hora = (con.findLast((c) => c.desde <= t.entrada) ?? con[0])?.pago_hora;
-        const minutos = Math.floor(((t.salida ?? (t.en_curso ? ahora : t.entrada)) - t.entrada) / 60_000);
+        const fin = t.salida ?? (t.en_curso ? ahora : t.entrada);
+        // El almuerzo no se paga. Una salida olvidada no suma nada.
+        const almuerzo = t.almuerzo_inicio && fin > t.entrada ? (t.almuerzo_fin ?? fin) - t.almuerzo_inicio : 0;
+        const minutos = Math.floor((fin - t.entrada - almuerzo) / 60_000);
         t.pago = hora ? Math.round((minutos * hora) / 60) : null;
       }
     }
@@ -522,7 +525,7 @@ export function crearApp({ db, dirDatos, seguro = true, proxy = false, moneda = 
   // La hora la pone el servidor: cambiar el reloj del celular no sirve de nada.
   api.post('/asistencia/marcar', (req, res) => {
     const { tipo, codigo, usuario_id = req.usuario.id } = req.body ?? {};
-    if (!['entrada', 'salida'].includes(tipo)) throw new ErrorUsuario('Solicitud inválida.');
+    if (!['entrada', 'almuerzo', 'regreso', 'salida'].includes(tipo)) throw new ErrorUsuario('Solicitud inválida.');
     const ajeno = usuario_id !== req.usuario.id;
     if (ajeno && !req.puede('asistencia.todos')) throw new ErrorUsuario('Tu rol no tiene permiso para esto.', 403);
     const u = colaborador(usuario_id);
@@ -534,8 +537,13 @@ export function crearApp({ db, dirDatos, seguro = true, proxy = false, moneda = 
         if (abierto) throw new ErrorUsuario('La entrada ya estaba marcada.', 409);
         db.prepare('INSERT INTO turnos (usuario_id, entrada, anotado_por) VALUES (?, ?, ?)').run(u.id, ahora, ajeno ? req.usuario.id : null);
       } else {
-        if (!abierto) throw new ErrorUsuario('No hay una entrada abierta para marcar la salida.', 409);
-        db.prepare('UPDATE turnos SET salida = ?, anotado_por = COALESCE(?, anotado_por) WHERE id = ?').run(ahora, ajeno ? req.usuario.id : null, abierto.id);
+        if (!abierto) throw new ErrorUsuario('Primero hay que marcar la entrada.', 409);
+        const enAlmuerzo = abierto.almuerzo_inicio !== null && abierto.almuerzo_fin === null;
+        if (tipo === 'almuerzo' && abierto.almuerzo_inicio !== null) throw new ErrorUsuario('El almuerzo de este turno ya estaba marcado.', 409);
+        if (tipo === 'regreso' && !enAlmuerzo) throw new ErrorUsuario('No hay un almuerzo abierto para marcar el fin.', 409);
+        // Quien se va sin volver del almuerzo lo termina al salir.
+        const cambios = { almuerzo: 'almuerzo_inicio = @ahora', regreso: 'almuerzo_fin = @ahora', salida: `salida = @ahora${enAlmuerzo ? ', almuerzo_fin = @ahora' : ''}` }[tipo];
+        db.prepare(`UPDATE turnos SET ${cambios}, anotado_por = COALESCE(@por, anotado_por) WHERE id = @id`).run({ ahora, por: ajeno ? req.usuario.id : null, id: abierto.id });
       }
     })();
     res.status(201).json({ ok: true });
@@ -571,9 +579,18 @@ export function crearApp({ db, dirDatos, seguro = true, proxy = false, moneda = 
     const salida = b.salida === null ? null : entero(b.salida, 1, ahora, 'Revisa la hora de salida: no puede ser futura.');
     if (salida !== null && salida <= entrada) throw new ErrorUsuario('La salida debe ser después de la entrada.');
     if (salida - entrada > 24 * HORA) throw new ErrorUsuario('Un turno no puede durar más de 24 horas.');
+    const opcional = (v, mensaje) => (v == null ? null : entero(v, 1, ahora, mensaje));
+    const almuerzo_inicio = opcional(b.almuerzo_inicio, 'Revisa el comienzo del almuerzo: no puede ser futuro.');
+    const almuerzo_fin = opcional(b.almuerzo_fin, 'Revisa el fin del almuerzo: no puede ser futuro.');
+    if (almuerzo_inicio === null && almuerzo_fin !== null) throw new ErrorUsuario('Falta el comienzo del almuerzo.');
+    if (almuerzo_inicio !== null) {
+      if (almuerzo_fin === null && salida !== null) throw new ErrorUsuario('Falta el fin del almuerzo.');
+      if (almuerzo_fin !== null && almuerzo_fin < almuerzo_inicio) throw new ErrorUsuario('El fin del almuerzo debe ser después del comienzo.');
+      if (almuerzo_inicio < entrada || (salida !== null && almuerzo_fin > salida)) throw new ErrorUsuario('El almuerzo debe estar entre la entrada y la salida.');
+    }
     // Un turno en curso ocupa hasta ahora; uno sin salida olvidada, solo su hora de entrada.
     const fin = (t) => t.salida ?? (t.entrada > ahora - TURNO_ABIERTO ? ahora + 1 : t.entrada + 1);
-    const nuevo = { entrada, salida };
+    const nuevo = { entrada, salida, almuerzo_inicio, almuerzo_fin };
     const choca = db.prepare('SELECT entrada, salida FROM turnos WHERE usuario_id = ? AND id <> ?').all(usuario_id, id)
       .some((t) => t.entrada < fin(nuevo) && fin(t) > entrada);
     if (choca) throw new ErrorUsuario('Se cruza con otro turno de esta persona.', 409);
@@ -582,7 +599,8 @@ export function crearApp({ db, dirDatos, seguro = true, proxy = false, moneda = 
   api.post('/asistencia/turnos', (req, res) => {
     const u = colaborador(req.body?.usuario_id);
     const t = horario(req.body, u.id);
-    db.prepare('INSERT INTO turnos (usuario_id, entrada, salida, anotado_por) VALUES (?, ?, ?, ?)').run(u.id, t.entrada, t.salida, req.usuario.id);
+    db.prepare('INSERT INTO turnos (usuario_id, entrada, salida, almuerzo_inicio, almuerzo_fin, anotado_por) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(u.id, t.entrada, t.salida, t.almuerzo_inicio, t.almuerzo_fin, req.usuario.id);
     res.status(201).json({ ok: true });
   });
   // Varios días ya trabajados de una vez: se guardan todos o ninguno.
@@ -605,9 +623,10 @@ export function crearApp({ db, dirDatos, seguro = true, proxy = false, moneda = 
     res.status(201).json({ ok: true });
   });
   api.put('/asistencia/turnos/:id', (req, res) => {
-    const { id, usuario_id } = leerTurno(req.params.id);
-    const t = horario(req.body, usuario_id, id);
-    db.prepare('UPDATE turnos SET entrada = ?, salida = ?, anotado_por = ? WHERE id = ?').run(t.entrada, t.salida, req.usuario.id, id);
+    const { id, usuario_id, almuerzo_inicio, almuerzo_fin } = leerTurno(req.params.id);
+    const t = horario({ almuerzo_inicio, almuerzo_fin, ...req.body }, usuario_id, id); // si no mandan el almuerzo, queda como estaba
+    db.prepare('UPDATE turnos SET entrada = ?, salida = ?, almuerzo_inicio = ?, almuerzo_fin = ?, anotado_por = ? WHERE id = ?')
+      .run(t.entrada, t.salida, t.almuerzo_inicio, t.almuerzo_fin, req.usuario.id, id);
     res.json({ ok: true });
   });
   api.delete('/asistencia/turnos/:id', (req, res) => {
