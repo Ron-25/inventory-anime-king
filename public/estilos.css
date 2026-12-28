@@ -382,3 +382,4 @@ legend + * { clear: both; }
 .camara .pie { justify-content: center; gap: 12px; flex-wrap: wrap; }
 .camara .nota { text-align: center; font-size: .9rem; margin-top: 6px; }
 @media (prefers-reduced-motion: reduce) { .visor.flash::after { animation: none; opacity: 0; } }
+.deuda { padding-bottom: 14px; margin-bottom: 14px; border-bottom: 1px solid #d3dfdb; }

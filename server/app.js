@@ -856,12 +856,15 @@ export function crearApp({ db, dirDatos, seguro = true, proxy = false, moneda = 
         if (!d) throw new ErrorUsuario('Esa deuda no existe.', 404);
         if (monto > d.monto - pagadoDe.get(d.id)) throw new ErrorUsuario('Es más de lo que se debe.', 409);
       }
+      // Si se le debe a otro socio, quien paga toma su lugar: uno sube, el otro baja y el total puesto no cambia.
+      const acreedor = d && de ? db.prepare('SELECT id, nombre FROM socios WHERE nombre = ? AND activo = 1').get(d.a_quien) : a;
+      if (de && acreedor?.id === de.id) throw new ErrorUsuario('Elige a otra persona: no puede pagarse a sí mismo.');
       const id = db.prepare('INSERT INTO pagos (uuid, deuda_id, de_socio, a_socio, monto, fecha, creado_por) VALUES (?, ?, ?, ?, ?, ?, ?)')
         .run(clave, d?.id ?? null, de?.id ?? null, a?.id ?? null, monto, f, req.usuario.id).lastInsertRowid;
       const comun = { fecha: f, usuario_id: req.usuario.id, pago_id: id };
-      if (entreSocios) {
-        aFavorDeSocio({ ...comun, socio_id: de.id, tipo: 'ajuste', monto, nota: `Le pagó a ${a.nombre}` });
-        aFavorDeSocio({ ...comun, socio_id: a.id, tipo: 'ajuste', monto: -monto, nota: `Le pagó ${de.nombre}` });
+      if (acreedor) {
+        aFavorDeSocio({ ...comun, socio_id: de.id, tipo: 'ajuste', monto, nota: `Le pagó a ${acreedor.nombre}` });
+        aFavorDeSocio({ ...comun, socio_id: acreedor.id, tipo: 'ajuste', monto: -monto, nota: `Le pagó ${de.nombre}` });
       } else if (de) aFavorDeSocio({ ...comun, socio_id: de.id, tipo: 'aporte', monto, nota: `Pago a ${d.a_quien}` });
     })();
     res.status(201).json({ ok: true });

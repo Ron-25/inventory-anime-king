@@ -5,7 +5,6 @@ export default function crearAdmin({ h, icono, ICONOS, api, hoja, enviar, avisar
     ventas: 'M6 8h12l1 12H5zM9 8V7a3 3 0 016 0v1',
     gastos: 'M4 6h16v12H4zM4 10h16M8 15h3',
     tienda: 'M4 10v10h16V10M3 10l2-6h14l2 6zM10 20v-6h4v6',
-    deudas: 'M3 8h15l-3-3M21 16H6l3 3',
     cierres: 'M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 017 0v3M12 14.5v2',
   };
   const vivos = (lista) => lista.filter((x) => !x.anulado_en);
@@ -67,44 +66,62 @@ export default function crearAdmin({ h, icono, ICONOS, api, hoja, enviar, avisar
     const nota = h('input', { maxlength: 300, autocomplete: 'off', placeholder: 'Opcional' });
     formulario('Anotar gasto', 'Guardar gasto', [
       h('label', {}, 'Categoría', categoria), h('label', {}, 'Monto', monto), h('label', {}, 'Fecha', f.el), h('label', {}, 'Nota', nota),
-      h('label', {}, '¿Quién lo pagó?', quien, h('small', { class: 'suave' }, 'Si lo pagó un socio de su bolsillo, se suma a lo que ha puesto.')),
+      h('label', {}, '¿Quién lo pagó?', quien, h('small', { class: 'suave' }, 'Si lo pagó un socio de su bolsillo, sale también en Tienda, a su nombre.')),
     ], 'gastos', () => api('POST', '/gastos', { uuid: id, categoria: categoria.value, monto: leerMonto(monto), fecha: f.leer(), nota: nota.value,
       ...(quien.value && { socio_id: Number(quien.value) }) }), 'Gasto anotado');
   }
-  function nuevaInversion(socios) {
+  function nuevoCosto() {
     const id = uuid();
-    const concepto = h('input', { required: true, maxlength: 120, autocomplete: 'off', placeholder: 'Letrero, vitrinas, depósito del local' });
-    const monto = campoMonto(), f = campoFecha(), quien = campoSocio(socios);
-    quien.append(h('option', { value: 'debe' }, 'Todavía se debe'));
-    const acreedor = h('input', { maxlength: 50, autocomplete: 'off', placeholder: 'Nombre' });
-    const aQuien = h('label', { hidden: true }, '¿A quién se le debe?', acreedor, h('small', { class: 'suave' }, 'Los pagos los anotas después en Deudas.'));
-    quien.addEventListener('change', () => { aQuien.hidden = quien.value !== 'debe'; acreedor.required = !aQuien.hidden; });
-    formulario('Anotar costo de la tienda', 'Guardar costo', [
-      h('label', {}, '¿En qué se gastó?', concepto, h('small', { class: 'suave' }, 'La mercancía no va aquí: ya cuenta en el inventario.')),
-      h('label', {}, 'Monto', monto), h('label', {}, 'Fecha', f.el),
-      h('label', {}, '¿Quién lo pagó?', quien, h('small', { class: 'suave' }, 'Si lo pagó un socio, se suma solo a lo que ha puesto. No lo anotes otra vez.')), aQuien,
-    ], 'tienda', () => api('POST', '/admin/inversiones', { uuid: id, concepto: concepto.value, monto: leerMonto(monto), fecha: f.leer(),
-      ...(quien.value === 'debe' ? { se_debe_a: acreedor.value } : quien.value && { socio_id: Number(quien.value) }) }), 'Costo anotado');
+    const concepto = h('input', { required: true, maxlength: 120, autocomplete: 'off', value: 'Compra de la tienda' });
+    const monto = campoMonto(), f = campoFecha();
+    formulario('Costo de la tienda', 'Guardar costo', [
+      h('label', {}, '¿Cuánto costó?', monto), h('label', {}, '¿Qué fue?', concepto), h('label', {}, 'Fecha', f.el),
+      h('p', { class: 'nota suave' }, 'Lo que puso cada socio se anota aparte, en “Anotar lo que puso un socio”.'),
+    ], 'tienda', () => api('POST', '/admin/inversiones', { uuid: id, concepto: concepto.value, monto: leerMonto(monto), fecha: f.leer() }), 'Costo anotado');
   }
   function nuevoSocio() {
     const nombre = h('input', { required: true, maxlength: 50, autocomplete: 'off' });
-    formulario('Agregar socio', 'Agregar', [h('label', {}, 'Nombre', nombre)], 'socios', () => api('POST', '/socios', { nombre: nombre.value }), 'Socio agregado');
+    formulario('Agregar socio', 'Agregar', [h('label', {}, 'Nombre', nombre)], 'tienda', () => api('POST', '/socios', { nombre: nombre.value }), 'Socio agregado');
   }
-  function moverSocio(socios, elegido) {
+  function nuevoAporte(socios) {
     const id = uuid();
-    const quien = h('select', { required: true }, socios.map((s) => h('option', { value: s.id, selected: s.id === elegido }, s.nombre)));
-    const tipo = h('select', { required: true }, h('option', { value: 'aporte' }, 'Puso dinero'), h('option', { value: 'retiro' }, 'Sacó dinero'));
+    const quien = h('select', { required: true }, socios.map((s) => h('option', { value: s.id }, s.nombre)));
     const monto = campoMonto(), f = campoFecha();
-    const nota = h('input', { maxlength: 300, autocomplete: 'off', placeholder: 'Opcional' });
-    formulario('Dinero de socios', 'Guardar', [
-      h('label', {}, 'Socio', quien), h('label', {}, '¿Qué hizo?', tipo), h('label', {}, 'Monto', monto), h('label', {}, 'Fecha', f.el), h('label', {}, 'Nota', nota),
-    ], 'socios', () => api('POST', '/socios/movimientos', { uuid: id, socio_id: Number(quien.value), tipo: tipo.value, monto: leerMonto(monto), fecha: f.leer(), nota: nota.value }), 'Guardado');
+    const porque = h('input', { required: true, maxlength: 300, autocomplete: 'off', placeholder: 'Su parte de la tienda, vitrinas, letrero' });
+    formulario('Lo que puso un socio', 'Guardar', [
+      h('label', {}, '¿Quién?', quien), h('label', {}, '¿Cuánto puso?', monto), h('label', {}, '¿Por qué?', porque), h('label', {}, 'Fecha', f.el),
+    ], 'tienda', () => {
+      if (!porque.value.trim()) throw new Error('Escribe por qué lo puso.');
+      return api('POST', '/socios/movimientos', { uuid: id, socio_id: Number(quien.value), tipo: 'aporte', monto: leerMonto(monto), fecha: f.leer(), nota: porque.value });
+    }, 'Guardado');
   }
+
+  function nuevaDeuda() {
+    const id = uuid();
+    const quien = h('input', { required: true, maxlength: 50, autocomplete: 'off', placeholder: 'Nombre' });
+    const notaSocio = h('small', { class: 'suave' }, 'Si es un socio, escribe su nombre igual que en la lista.');
+    const porque = h('input', { required: true, maxlength: 120, autocomplete: 'off', placeholder: 'Lo que puso al inicio' });
+    const monto = campoMonto(), f = campoFecha();
+    formulario('Agregar deuda', 'Guardar deuda', [
+      h('label', {}, '¿A quién se le debe?', quien, notaSocio), h('label', {}, '¿Cuánto?', monto), h('label', {}, '¿Por qué?', porque), h('label', {}, 'Fecha', f.el),
+    ], 'tienda', () => api('POST', '/admin/deudas', { uuid: id, a_quien: quien.value, concepto: porque.value, monto: leerMonto(monto), fecha: f.leer() }), 'Deuda anotada');
+  }
+  function pagarDeuda(d, socios) {
+    const id = uuid();
+    const monto = campoMonto(), f = campoFecha(), quien = campoSocio(socios);
+    formulario(`Pagar a ${d.a_quien}`, 'Guardar pago', [
+      h('p', { class: 'suave' }, `Se le deben ${plata(d.falta)}.`),
+      h('label', {}, '¿Cuánto se pagó?', monto), h('label', {}, 'Fecha', f.el),
+      h('label', {}, '¿Quién pagó?', quien, h('small', { class: 'suave' }, 'Si pagó un socio de su bolsillo, se suma a lo que ha puesto.')),
+    ], 'tienda', () => api('POST', '/admin/pagos', { uuid: id, deuda_id: d.id, monto: leerMonto(monto), fecha: f.leer(), ...(quien.value && { de_socio: Number(quien.value) }) }), 'Pago anotado');
+  }
+
+  // Lo que alguien ha puesto, contando lo que le pagó a otro socio o lo que otro le devolvió.
+  const puso = (s) => s.aportes + s.ajustes_a_favor - s.ajustes_en_contra;
 
   // ----- secciones -----
   const leerCierres = () => api('GET', `/admin/cierres?inicio=${inicioHoy()}`);
   const cuadre = (dif) => (dif === 0 ? 'Cuadra' : dif > 0 ? `Sobran ${plata(dif)}` : `Faltan ${plata(-dif)}`);
-  const puso = (s) => s.aportes + s.gastos;
 
   async function verResumen() {
     const [r, todo, inversiones, saldos, cierres] = await Promise.all([
@@ -129,10 +146,10 @@ export default function crearAdmin({ h, icono, ICONOS, api, hoja, enviar, avisar
           costo ? h('div', { class: 'avance', role: 'img', 'aria-label': `Recuperado ${Math.round(parte)}%` }, relleno) : null,
           costo ? h('p', { class: 'suave' }, ganado >= costo ? 'Ya la recuperaste completa con las ganancias.'
             : `Con las ganancias has recuperado ${plata(Math.max(0, ganado))}. Faltan ${plata(costo - Math.max(0, ganado))}.`)
-            : vacio('Anota en Tienda lo que se gastó para montarla.')),
+            : vacio('Anota en Tienda lo que costó.')),
         h('section', { class: 'tarjeta' }, h('h2', {}, 'Cuánto puso cada uno'), saldos.length
-          ? h('dl', { class: 'leyenda' }, saldos.map((s) => fila(s.nombre, plata(puso(s)))))
-          : vacio('Agrega a los socios en la sección Socios.'))),
+          ? h('dl', { class: 'leyenda' }, saldos.map((s) => fila(s.nombre, signo(puso(s)))))
+          : vacio('Agrega a los socios en Tienda.'))),
       h('section', { class: 'tarjeta' }, h('h2', {}, 'Caja por cerrar'),
         h('p', { class: 'suave' }, `${plata(pendiente.ventas)} en ventas desde ${fechaHora(pendiente.desde)}.`),
         h('button', { class: 'enlace', onclick: () => abrir('cierres') }, 'Ir a Cierres')),
@@ -176,20 +193,14 @@ export default function crearAdmin({ h, icono, ICONOS, api, hoja, enviar, avisar
   }
 
   async function verTienda() {
-    const [lista, socios] = await Promise.all([api('GET', '/admin/inversiones'), api('GET', '/socios')]);
-    return [h('h1', {}, 'Lo que costó la tienda'), h('button', { class: 'boton', onclick: () => nuevaInversion(socios) }, 'Anotar costo'),
-      h('section', { class: 'tarjeta' }, h('p', { class: 'suave' }, 'Total invertido en montarla'), h('p', { class: 'grande' }, plata(sumar(vivos(lista)))),
-        h('p', { class: 'nota suave' }, 'Letrero, muebles, arreglos, depósito del local. No se resta de las ganancias.')),
-      h('section', { class: 'tarjeta' }, h('h2', {}, 'Detalle'), lista.length ? h('ul', { class: 'lista sin-foto' }, lista.map((i) => h('li', { class: i.anulado_en && 'anulado' },
-        h('div', {}, h('strong', {}, i.concepto), h('small', { class: 'suave' }, fechaCorta(i.fecha)), i.pagado_por && h('span', { class: 'chapa' }, `Lo pagó ${i.pagado_por}`),
-          i.se_debe_a && h('span', { class: 'chapa perdida' }, `Se le debe a ${i.se_debe_a}`)),
-        h('div', { class: 'der' }, h('span', { class: 'monto' }, plata(i.monto)),
-          i.anulado_en ? h('small', { class: 'suave' }, 'Anulado') : botonAnular(i.concepto, anularEn(`/admin/inversiones/${i.id}`, 'tienda')))))) : vacio('Todavía no has anotado nada.'))];
-  }
-
-  async function verSocios() {
-    const [saldos, movimientos] = await Promise.all([api('GET', '/socios/saldos'), api('GET', '/socios/movimientos')]);
-    const total = saldos.reduce((n, s) => n + puso(s), 0);
+    const [costos, saldos, movimientos, cuentas] = await Promise.all([
+      api('GET', '/admin/inversiones'), api('GET', '/socios/saldos'), api('GET', '/socios/movimientos'), api('GET', '/admin/cuentas')]);
+    const deudas = vivos(cuentas.deudas);
+    const pagosDe = (d) => vivos(cuentas.pagos).filter((p) => p.deuda_id === d.id);
+    const costo = sumar(vivos(costos)), puesto = saldos.reduce((n, s) => n + puso(s), 0);
+    const parte = costo ? Math.min(100, (puesto / costo) * 100) : 0;
+    const relleno = h('i');
+    relleno.style.width = `${parte}%`;
     const NOMBRES = { aporte: 'Puso', retiro: 'Sacó', gasto: 'Pagó un gasto', ajuste: 'Ajuste' };
     const lista = h('ul', { class: 'lista sin-foto' });
     const error = h('p', { class: 'error', role: 'alert' });
@@ -197,100 +208,39 @@ export default function crearAdmin({ h, icono, ICONOS, api, hoja, enviar, avisar
     const mas = h('button', { class: 'boton claro', onclick: () => enviar(mas, error, async () => agregar(await api('GET', `/socios/movimientos?antes=${ultimo}`))) }, 'Ver más');
     function agregar(filas) {
       lista.append(...filas.map((m) => h('li', { class: m.anulado_en && 'anulado' },
-        h('div', {}, h('strong', {}, m.socio), h('small', { class: 'suave' }, `${NOMBRES[m.tipo]}, ${fechaCorta(m.fecha)}`), m.nota && h('small', { class: 'suave' }, m.nota)),
+        h('div', {}, h('strong', {}, m.socio), m.nota && h('span', {}, m.nota), h('small', { class: 'suave' }, `${m.pago_id && m.tipo === 'ajuste' ? (m.monto > 0 ? 'Pagó' : 'Recibió') : NOMBRES[m.tipo]}, ${fechaCorta(m.fecha)}`)),
         h('div', { class: 'der' }, h('span', { class: `monto ${m.tipo === 'retiro' ? 'pierde' : ''}` }, m.tipo === 'retiro' ? `−${plata(m.monto)}` : signo(m.monto)),
           m.anulado_en ? h('small', { class: 'suave' }, 'Anulado')
-            : m.gasto_id || m.inversion_id || m.pago_id ? h('small', { class: 'suave' }, `Viene de ${m.gasto_id ? 'Gastos' : m.pago_id ? 'Deudas' : 'Tienda'}`)
-              : botonAnular(`movimiento de ${m.socio}`, anularEn(`/socios/movimientos/${m.id}`, 'socios'))))));
+            : m.gasto_id || m.inversion_id ? h('small', { class: 'suave' }, m.gasto_id ? 'Viene de Gastos' : 'Viene del costo')
+              : botonAnular(`lo de ${m.socio}`, anularEn(m.pago_id ? `/admin/pagos/${m.pago_id}` : `/socios/movimientos/${m.id}`, 'tienda'))))));
       ultimo = filas.at(-1)?.id;
       mas.hidden = filas.length < 50;
     }
     agregar(movimientos);
-    return [h('h1', {}, 'Socios'),
-      saldos.length ? h('button', { class: 'boton', onclick: () => moverSocio(saldos) }, 'Anotar dinero') : null,
-      h('button', { class: `boton ${saldos.length ? 'claro' : ''}`, onclick: nuevoSocio }, 'Agregar socio'),
-      saldos.length ? saldos.map((s) => h('section', { class: 'tarjeta' }, h('div', { class: 'titulo' }, h('h2', {}, s.nombre),
-        total ? h('span', { class: 'chapa' }, `${Math.round((puso(s) / total) * 100)}% de lo puesto`) : null),
-      h('dl', { class: 'leyenda' }, fila('Ha puesto', plata(puso(s))), s.gastos ? fila('De eso, en gastos', plata(s.gastos)) : null, fila('Ha sacado', plata(s.retiros)),
-        s.ajustes_a_favor || s.ajustes_en_contra ? fila('Ajustes', signo(s.ajustes_a_favor - s.ajustes_en_contra)) : null,
-        fila(s.saldo < 0 ? 'Ha sacado de más' : 'Le queda en la tienda', plata(Math.abs(s.saldo)), s.saldo < 0 ? 'pierde' : 'gana'))))
-        : h('div', { class: 'vacio tarjeta' }, h('p', {}, 'Agrega a cada socio y anota cuánto puso.')),
-      movimientos.length ? h('section', { class: 'tarjeta' }, h('h2', {}, 'Historial'), lista, error, mas) : null].flat();
-  }
-
-  // ----- deudas -----
-  const enPorciento = (p) => `${(p / 100).toLocaleString('es-US', { maximumFractionDigits: 2 })}%`;
-  function nuevaDeuda() {
-    const id = uuid();
-    const quien = h('input', { required: true, maxlength: 50, autocomplete: 'off', placeholder: 'Nombre' });
-    const concepto = h('input', { maxlength: 120, autocomplete: 'off', placeholder: 'Opcional' });
-    const monto = campoMonto(), f = campoFecha();
-    formulario('Agregar deuda', 'Guardar deuda', [
-      h('p', { class: 'suave' }, 'Solo para deudas que no son parte de lo que costó la tienda. Las que sí, anótalas en Tienda como “Todavía se debe”.'),
-      h('label', {}, '¿A quién se le debe?', quien), h('label', {}, 'Monto', monto), h('label', {}, 'Fecha', f.el), h('label', {}, 'Nota', concepto),
-    ], 'deudas', () => api('POST', '/admin/deudas', { uuid: id, a_quien: quien.value, concepto: concepto.value, monto: leerMonto(monto), fecha: f.leer() }), 'Deuda anotada');
-  }
-  function pagarDeuda(d, socios) {
-    const id = uuid();
-    const monto = campoMonto(), f = campoFecha(), quien = campoSocio(socios);
-    formulario(`Pagar a ${d.a_quien}`, 'Guardar pago', [
-      h('p', { class: 'suave' }, `Faltan ${plata(d.falta)} por pagar.`),
-      h('label', {}, '¿Cuánto se pagó?', monto), h('label', {}, 'Fecha', f.el),
-      h('label', {}, '¿Quién pagó?', quien, h('small', { class: 'suave' }, 'Si pagó un socio de su bolsillo, se suma a lo que ha puesto.')),
-    ], 'deudas', () => api('POST', '/admin/pagos', { uuid: id, deuda_id: d.id, monto: leerMonto(monto), fecha: f.leer(), ...(quien.value && { de_socio: Number(quien.value) }) }), 'Pago anotado');
-  }
-  function pagoEntreSocios(socios) {
-    const id = uuid();
-    const lista = (elegido) => h('select', { required: true }, socios.map((s) => h('option', { value: s.id, selected: s.id === elegido }, s.nombre)));
-    const orden = [...socios].sort((a, b) => (b.falta ?? 0) - (a.falta ?? 0)); // propone al que más debe y al que más puso
-    const de = lista(orden[0].id), a = lista(orden.at(-1).id), monto = campoMonto(), f = campoFecha();
-    formulario('Pago entre socios', 'Guardar pago', [
-      h('label', {}, '¿Quién pagó?', de), h('label', {}, '¿Quién recibió?', a), h('label', {}, 'Monto', monto), h('label', {}, 'Fecha', f.el),
-    ], 'deudas', () => api('POST', '/admin/pagos', { uuid: id, de_socio: Number(de.value), a_socio: Number(a.value), monto: leerMonto(monto), fecha: f.leer() }), 'Pago anotado');
-  }
-  function cambiarPartes(socios) {
-    const suma = h('p', { class: 'nota suave', role: 'status' });
-    const leer = (el) => { const v = el.value.trim() ? Number(el.value.replace(',', '.').replace('%', '')) : 0; return Number.isFinite(v) && v >= 0 ? Math.round(v * 100) : NaN; };
-    const campos = socios.map((s) => ({ s, el: h('input', { inputmode: 'decimal', autocomplete: 'off', placeholder: '0', value: s.parte === null ? '' : String(s.parte / 100), oninput: () => pintar() }) }));
-    const total = () => campos.reduce((n, c) => n + leer(c.el), 0);
-    function pintar() { const t = total(); suma.textContent = Number.isNaN(t) ? 'Escribe solo números.' : t === 10000 ? 'Suman 100%. Listo.' : `Suman ${enPorciento(t)}. Deben sumar 100%.`; }
-    pintar();
-    formulario('Partes de cada socio', 'Guardar partes', [...campos.map((c) => h('label', {}, `${c.s.nombre} (%)`, c.el)), suma], 'deudas', () => {
-      if (total() !== 10000) throw new Error('Las partes deben sumar 100%.');
-      return api('PUT', '/admin/partes', { partes: campos.map((c) => ({ id: c.s.id, parte: leer(c.el) })) });
-    }, 'Partes guardadas');
-  }
-
-  async function verDeudas() {
-    const c = await api('GET', '/admin/cuentas');
-    const pagado = c.total - c.por_pagar;
-    const relleno = h('i');
-    relleno.style.width = `${c.total ? (pagado / c.total) * 100 : 0}%`;
-    const estado = (s) => (s.falta === 0 ? h('span', { class: 'chapa' }, 'Al día') : s.falta > 0
-      ? h('span', { class: 'chapa perdida' }, `Le falta poner ${plata(s.falta)}`) : h('span', { class: 'chapa' }, `Puso ${plata(-s.falta)} de más`));
-    return [h('h1', {}, 'Deudas'),
-      h('section', { class: 'tarjeta' }, h('p', { class: 'suave' }, 'Falta por pagar'), h('p', { class: 'grande' }, plata(c.por_pagar)),
-        c.total ? h('div', { class: 'avance', role: 'img', 'aria-label': `Pagado ${Math.round((pagado / c.total) * 100)}%` }, relleno) : null,
-        c.total ? h('p', { class: 'suave' }, `Se han pagado ${plata(pagado)} de ${plata(c.total)}.${c.pago_tienda ? ` La tienda puso ${plata(c.pago_tienda)}.` : ''}`)
-          : vacio('Anota en Tienda lo que costó. Lo que falte pagar, ponlo como “Todavía se debe”.')),
-      h('section', { class: 'tarjeta' }, h('h2', {}, 'Cómo va cada socio'),
-        !c.socios.length ? vacio('Agrega a los socios en la sección Socios.') : !c.partes_listas ? vacio('Pon qué parte de la tienda tiene cada uno para saber cuánto le toca.')
-          : h('ul', { class: 'lista sin-foto' }, c.socios.map((s) => h('li', {}, h('div', {}, h('strong', {}, `${s.nombre}, ${enPorciento(s.parte)}`),
-            h('small', { class: 'suave' }, `Le tocan ${plata(s.toca)}. Ha puesto ${signo(s.puesto)}.`), estado(s))))),
-        c.socios.length ? h('div', { class: 'acciones' }, h('button', { class: `boton ${c.partes_listas ? 'claro' : ''}`, onclick: () => cambiarPartes(c.socios) }, 'Partes de cada socio'),
-          c.socios.length > 1 ? h('button', { class: 'boton claro', onclick: () => pagoEntreSocios(c.socios) }, 'Pago entre socios') : null) : null,
-        c.partes_listas ? h('p', { class: 'nota suave' }, 'Cuenta solo lo puesto para la tienda y sus deudas, no la mercancía ni los gastos del mes.') : null),
-      c.deudas.map((d) => h('section', { class: `tarjeta ${d.anulado_en ? 'anulado' : ''}` }, h('div', { class: 'titulo' }, h('h2', {}, `A ${d.a_quien}`),
-        h('span', { class: `chapa ${d.falta ? 'perdida' : ''}` }, d.anulado_en ? 'Anulada' : d.falta ? `Faltan ${plata(d.falta)}` : 'Pagada')),
-      h('dl', { class: 'leyenda' }, fila('Deuda', plata(d.monto)), fila('Pagado', plata(d.pagado))),
-      d.concepto ? h('p', { class: 'nota suave' }, d.concepto) : null,
-      d.falta ? h('div', { class: 'acciones' }, h('button', { class: 'boton', onclick: () => pagarDeuda(d, c.socios) }, 'Anotar pago')) : null,
-      !d.anulado_en && !d.inversion_id && !d.pagado ? botonAnular(`deuda a ${d.a_quien}`, anularEn(`/admin/deudas/${d.id}`, 'deudas')) : null)),
-      h('button', { class: 'boton claro', onclick: nuevaDeuda }, 'Agregar otra deuda'),
-      c.pagos.length ? h('section', { class: 'tarjeta' }, h('h2', {}, 'Pagos hechos'), h('ul', { class: 'lista sin-foto' }, c.pagos.map((p) => h('li', { class: p.anulado_en && 'anulado' },
-        h('div', {}, h('strong', {}, `${p.de ?? 'La tienda'} le pagó a ${p.a ?? p.a_quien}`), h('small', { class: 'suave' }, fechaCorta(p.fecha))),
-        h('div', { class: 'der' }, h('span', { class: 'monto' }, plata(p.monto)), p.anulado_en ? h('small', { class: 'suave' }, 'Anulado')
-          : botonAnular('pago', anularEn(`/admin/pagos/${p.id}`, 'deudas'))))))) : null].flat();
+    return [h('h1', {}, 'Tienda'),
+      h('section', { class: 'tarjeta' }, h('p', { class: 'suave' }, 'Lo que costó la tienda'), h('p', { class: 'grande' }, plata(costo)),
+        costo ? h('div', { class: 'avance', role: 'img', 'aria-label': `Puesto ${Math.round(parte)}%` }, relleno) : null,
+        costo ? h('p', { class: 'suave' }, `Entre todos han puesto ${plata(puesto)}. ${puesto < costo ? `Faltan ${plata(costo - puesto)}.` : puesto > costo ? `Son ${plata(puesto - costo)} más de lo que costó.` : 'Está completo.'}`) : null,
+        costos.length ? h('ul', { class: 'lista sin-foto' }, costos.map((i) => h('li', { class: i.anulado_en && 'anulado' },
+          h('div', {}, h('strong', {}, i.concepto), h('small', { class: 'suave' }, fechaCorta(i.fecha)), i.pagado_por && h('span', { class: 'chapa' }, `Lo pagó ${i.pagado_por}`)),
+          h('div', { class: 'der' }, h('span', { class: 'monto' }, plata(i.monto)),
+            i.anulado_en ? h('small', { class: 'suave' }, 'Anulado') : botonAnular(i.concepto, anularEn(`/admin/inversiones/${i.id}`, 'tienda')))))) : null,
+        h('button', { class: `boton ${costo ? 'claro' : ''}`, onclick: nuevoCosto }, costo ? 'Agregar otro costo' : 'Poner lo que costó')),
+      h('section', { class: 'tarjeta' }, h('h2', {}, 'Cuánto ha puesto cada socio'),
+        saldos.length ? h('dl', { class: 'leyenda' }, saldos.map((s) => fila(s.nombre, signo(puso(s))))) : vacio('Agrega a cada persona que ha puesto dinero.'),
+        h('div', { class: 'acciones' }, saldos.length ? h('button', { class: 'boton', onclick: () => nuevoAporte(saldos) }, 'Anotar lo que puso un socio') : null,
+          h('button', { class: `boton ${saldos.length ? 'claro' : ''}`, onclick: nuevoSocio }, 'Agregar socio'))),
+      h('section', { class: 'tarjeta' }, h('div', { class: 'titulo' }, h('h2', {}, 'Lo que se debe'), deudas.length ? h('strong', {}, plata(cuentas.por_pagar)) : null),
+        deudas.length ? deudas.map((d) => h('div', { class: 'deuda' },
+          h('div', { class: 'titulo' }, h('strong', {}, `A ${d.a_quien}`), h('span', { class: `chapa ${d.falta ? 'perdida' : ''}` }, d.falta ? `Faltan ${plata(d.falta)} de ${plata(d.monto)}` : 'Pagada')),
+          d.concepto ? h('p', { class: 'suave' }, d.concepto) : null,
+          h('ul', { class: 'lista sin-foto' }, pagosDe(d).map((p) => h('li', {}, h('div', {}, `Pagó ${p.de ?? 'la tienda'}`, h('small', { class: 'suave' }, fechaCorta(p.fecha))),
+            h('div', { class: 'der' }, h('span', { class: 'monto' }, plata(p.monto)), botonAnular('pago', anularEn(`/admin/pagos/${p.id}`, 'tienda')))))),
+          d.falta ? h('button', { class: 'boton', onclick: () => pagarDeuda(d, saldos) }, `Anotar pago a ${d.a_quien}`) : null,
+          !d.pagado && !d.inversion_id ? botonAnular(`deuda a ${d.a_quien}`, anularEn(`/admin/deudas/${d.id}`, 'tienda')) : null))
+          : vacio('Anota aquí si le deben a alguien. Cada pago baja la deuda.'),
+        h('button', { class: 'boton claro', onclick: nuevaDeuda }, deudas.length ? 'Agregar otra deuda' : 'Agregar deuda')),
+      movimientos.length ? h('section', { class: 'tarjeta' }, h('h2', {}, 'Qué puso cada uno y por qué'), lista, error, mas) : null];
   }
 
   function nuevoCierre(abierto, fondoAnterior) {
@@ -349,8 +299,6 @@ export default function crearAdmin({ h, icono, ICONOS, api, hoja, enviar, avisar
     ventas: { nombre: 'Ventas', icono: DIBUJO.ventas, ver: verVentas },
     gastos: { nombre: 'Gastos', icono: DIBUJO.gastos, ver: verGastos },
     tienda: { nombre: 'Tienda', icono: DIBUJO.tienda, ver: verTienda },
-    socios: { nombre: 'Socios', icono: ICONOS.equipo, ver: verSocios },
-    deudas: { nombre: 'Deudas', icono: DIBUJO.deudas, ver: verDeudas },
     cierres: { nombre: 'Cierres', icono: DIBUJO.cierres, ver: verCierres },
   } };
 }
